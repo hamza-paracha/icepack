@@ -1,0 +1,13 @@
+services:
+  compactor:
+    build: .
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    memswap_limit: 128m
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    volumes: ["warehouse:/table"]
+    command: ["simulate", "--events", "100000", "--arrow-bytes", "524288", "--commit-every", "10000"]
+volumes:
+  warehouse: {}

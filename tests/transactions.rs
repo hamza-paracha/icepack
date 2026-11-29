@@ -1,0 +1,169 @@
+use icepack_commit::{Catalog, Mode, Phase, Spec, Warehouse, orphans};
+use icepack_ingest::Simulation;
+use icepack_memory::Columns;
+use icepack_state::Op;
+use std::{num::NonZeroU16, path::Path};
+
+#[test]
+fn simultaneous_first_writers_bootstrap_and_publish_without_lost_offsets() {
+    let root = tempfile::tempdir().unwrap();
+    let start = std::sync::Barrier::new(6);
+    std::thread::scope(|s| {
+        for id in 0..6 {
+            let (start, path) = (&start, root.path());
+            s.spawn(move || {
+                start.wait();
+                let mut w = writer(path, &id.to_string());
+                stage(&mut w, id, id, Op::Update);
+                w.commit(Default::default()).unwrap();
+            });
+        }
+    });
+    let cat = Catalog::open(root.path()).unwrap();
+    assert_eq!(cat.checkpoints().unwrap().len(), 6);
+    let latest = cat.snapshot(None).unwrap().unwrap();
+    assert_eq!(latest.version, 6);
+    assert_eq!(cat.scan(&latest, 0).unwrap().1[0].seq.pos, 5);
+}
+
+fn writer(root: &Path, id: &str) -> Warehouse {
+    Warehouse::open(
+        root,
+        Spec {
+            mode: Mode::CopyOnWrite,
+            buckets: NonZeroU16::MIN,
+        },
+        id,
+    )
+    .unwrap()
+}
+
+fn stage(w: &mut Warehouse, offset: i64, pos: i64, op: Op) {
+    let mut e = Simulation {
+        seed: 1,
+        partition: 0,
+        keys: 1,
+        window: 1,
+        drift_at: 0,
+    }
+    .at(0)
+    .unwrap()
+    .event;
+    e.seq.pos = pos;
+    e.op = op;
+    let mut c = Columns::new(2, 1).unwrap();
+    c.push(&e).unwrap();
+    w.stage(c.finish().unwrap(), offset).unwrap();
+}
+
+#[test]
+fn cas_rechecks_against_a_competing_tombstone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut a = writer(d.path(), "a");
+    let mut b = writer(d.path(), "b");
+    stage(&mut a, 0, 1, Op::Insert);
+    a.commit(Default::default()).unwrap();
+    stage(&mut a, 1, 2, Op::Update);
+    stage(&mut b, 7, 3, Op::Delete);
+    let cat = Catalog::open(d.path()).unwrap();
+    let r = a
+        .commit_with(Default::default(), |phase, attempt| {
+            if phase == Phase::BeforePublish && attempt == 0 {
+                assert_eq!(cat.snapshot(None)?.unwrap().version, 1);
+                b.commit(Default::default())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!((r.version, r.retries, r.applied), (3, 1, 0));
+    let old = cat.snapshot(Some(1)).unwrap().unwrap();
+    assert_eq!(cat.scan(&old, 0).unwrap().1.len(), 1);
+    assert!(
+        cat.scan(&cat.snapshot(None).unwrap().unwrap(), 0)
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    assert_eq!(
+        cat.checkpoints().unwrap().into_values().collect::<Vec<_>>(),
+        [1, 7]
+    );
+    assert!(orphans(d.path(), false).is_err());
+    drop((a, b));
+    let unused = orphans(d.path(), false).unwrap();
+    assert_eq!(unused.len(), 1);
+    assert_eq!(unused, orphans(d.path(), true).unwrap());
+    assert!(orphans(d.path(), false).unwrap().is_empty());
+    assert_eq!(cat.verify(&old).unwrap(), 1);
+}
+
+#[test]
+fn replay_racing_a_longer_prefix_does_not_regress_checkpoint() {
+    let d = tempfile::tempdir().unwrap();
+    let mut short = writer(d.path(), "same");
+    let mut long = writer(d.path(), "same");
+    stage(&mut short, 1, 1, Op::Insert);
+    stage(&mut long, 8, 9, Op::Update);
+    let r = short
+        .commit_with(Default::default(), |phase, n| {
+            if phase == Phase::BeforePublish && n == 0 {
+                long.commit(Default::default())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(!r.advanced);
+    assert_eq!(short.durable_offset().unwrap(), 8);
+}
+
+#[test]
+fn abrupt_exit_leaves_the_last_snapshot_and_cursor_intact() {
+    const ROOT: &str = "ICEPACK_CRASH_TEST_ROOT";
+    const AT: &str = "ICEPACK_CRASH_TEST_PHASE";
+    if let Ok(path) = std::env::var(ROOT) {
+        let mut w = writer(Path::new(&path), "p");
+        stage(&mut w, 1, 8, Op::Delete);
+        w.commit_with(Default::default(), |phase, _| {
+            if format!("{phase:?}") == std::env::var(AT).unwrap() {
+                // Skip Rust destructors and connection shutdown.
+                std::process::exit(73);
+            }
+            Ok(())
+        })
+        .unwrap();
+        panic!("crash point not reached");
+    }
+    for phase in [Phase::AfterFiles, Phase::BeforePublish] {
+        let tmp = tempfile::tempdir().unwrap();
+        {
+            let mut w = writer(tmp.path(), "p");
+            stage(&mut w, 0, 1, Op::Insert);
+            w.commit(Default::default()).unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "abrupt_exit_leaves_the_last_snapshot_and_cursor_intact",
+            ])
+            .env(ROOT, tmp.path())
+            .env(AT, format!("{phase:?}"))
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        let cat = Catalog::open(tmp.path()).unwrap();
+        assert_eq!(cat.checkpoints().unwrap()["p"], 0);
+        let s = cat.snapshot(None).unwrap().unwrap();
+        assert_eq!(s.version, 1);
+        assert_eq!(cat.scan(&s, 0).unwrap().1.len(), 1);
+        assert_eq!(orphans(tmp.path(), true).unwrap().len(), 1);
+        let mut w = writer(tmp.path(), "p");
+        stage(&mut w, 1, 8, Op::Delete);
+        w.commit(Default::default()).unwrap();
+        assert!(
+            cat.scan(&cat.snapshot(None).unwrap().unwrap(), 0)
+                .unwrap()
+                .1
+                .is_empty()
+        );
+    }
+}

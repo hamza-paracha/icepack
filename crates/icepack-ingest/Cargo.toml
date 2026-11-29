@@ -1,0 +1,16 @@
+[package]
+name = "icepack-ingest"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+kafka = ["dep:rdkafka"]
+
+[dependencies]
+anyhow.workspace = true
+icepack-state.workspace = true
+rdkafka = { version = "0.38", optional = true, features = ["cmake-build"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
