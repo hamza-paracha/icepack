@@ -3,6 +3,7 @@
 /.agent-local/
 *.[mM][dD]
 *.[mM][aA][rR][kK][dD][oO][wW][nN]
+!/README.md
 .DS_Store
 .env
 .env.*
