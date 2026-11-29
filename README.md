@@ -67,8 +67,9 @@ cargo run --locked --release -- bench --records 10000 --shops 8
 ```
 
 This writes the same 10,000 rows two ways: one file per row, then a batched
-write. Both use one partition and Snappy compression. Reading one shop returns
-the same 1,250 rows either way; what changes is how much the reader has to open.
+write. Both use one partition and Snappy compression. For shop 0, the compacted
+scan opened **1 file instead of 1,250** and requested **about 97% fewer Parquet
+bytes**, returning the same 1,250 rows.
 
 | Measured locally | One row per file | Compacted |
 | --- | ---: | ---: |
