@@ -12,3 +12,6 @@ icepack-memory.workspace = true
 icepack-state.workspace = true
 parquet.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

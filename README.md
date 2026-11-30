@@ -35,6 +35,15 @@ zero. You don't need Kafka to try it.
 
 ## How it works
 
+```mermaid
+flowchart TD
+    Source["CDC input: generated, NDJSON, or Kafka"] --> Arrow["Pipeline: bounded Arrow RecordBatches"]
+    Arrow --> Stage["SQLite staging: keep the newest change per key"]
+    Stage --> State["Compare against committed state, including tombstones"]
+    State --> Files["Write and sync Parquet files and manifests"]
+    Files --> Commit["SQLite WAL transaction: publish snapshot head, key state, and offset"]
+```
+
 **Ordering.** The input offset tells icepack where to resume reading. To decide
 which change wins for a key `(shop_id, id)`, it compares the source log file,
 byte position, and event index, in that order. A repeat of all three is a duplicate.
@@ -49,35 +58,51 @@ affected shop-bucket/day partitions. Sorting nearby IDs together makes the
 min/max bounds in each Parquet row group useful: a scan for shop 7 can skip a
 group whose shop IDs range from 32 to 63 without reading its rows.
 
-**A file on disk isn't a commit.** The writer syncs the Parquet files and a
-manifest listing them. Then one SQLite transaction publishes the snapshot and
-its input offset, but only if the previous snapshot is still current. If
-another writer has committed first, icepack checks the changes against the new
-state and retries. If it crashes before publication, readers still see the old
-snapshot and the next run resumes from its checkpoint. The
+**A file on disk isn't a commit.** The writer syncs the Parquet files and their
+manifests before SQLite publishes the snapshot head, key state, and input offset
+in one transaction. The write-ahead log (WAL) is SQLite's own journal, not a
+separate CDC log. The transaction publishes only if the previous snapshot is
+still current. If another writer has committed first, icepack checks the changes
+against the new state and retries. If it crashes before publication, readers
+still see the old snapshot and the next run resumes from its checkpoint. The
 [transaction tests](tests/transactions.rs) exercise both cases.
 
 The Parquet files are standard. The catalog is local to icepack: it borrows
 the idea of snapshots from Apache Iceberg, but it isn't an Iceberg table.
 
-## Why fewer files help
+## Milestones
+
+- **M2 — CDC deduplication and latest state.** Replay resumes from a committed
+  input offset. For each primary key, the newest source-sequenced change wins.
+  A delete removes the row from the live view but keeps its source sequence so
+  an older update cannot bring it back.
+- **M3 — Parquet layout.** The writer converts rows to Arrow record batches and
+  writes Parquet with a configurable row-group limit and Snappy or Zstd
+  compression. It enables dictionary encoding for `status`, `currency`, and
+  `op`.
+
+## Benchmarks
 
 ```sh
 cargo run --locked --release -- bench --records 10000 --shops 8
 ```
 
-This writes the same 10,000 rows two ways: one file per row, then a batched
-write. Both use one partition and Snappy compression. For shop 0, the compacted
-scan opened **1 file instead of 1,250** and requested **about 97% fewer Parquet
-bytes**, returning the same 1,250 rows.
+This local benchmark writes the same 10,000 rows two ways: one file per row,
+then a batched write. Both use one partition and Snappy compression. These
+figures are from one local run; they are not production estimates.
 
-| Measured locally | One row per file | Compacted |
+| Local measurement | One row per file | Compacted |
 | --- | ---: | ---: |
 | Data files written | 10,000 | 1 |
+| Parquet file bytes on disk | 27,357,052 | 127,504 |
 | Files opened for shop 0 | 1,250 | 1 |
 | Parquet bytes requested for shop 0 | 3,242,946 | 102,500 |
+| Rows returned for shop 0 | 1,250 | 1,250 |
 
-Those are bytes requested by the local Parquet reader, not a query speedup.
+![The compacted layout stores 127,504 of 27,357,052 original Parquet bytes and requests 102,500 of 3,242,946 original bytes for a shop 0 scan.](docs/layout-benchmark.svg)
+
+Bytes on disk measure all output files; scan bytes measure what the Parquet
+reader requested for one shop. Neither measures query speed.
 To try a different batch size or reorder window, run
 `target/debug/icepack simulate --help`. For Kafka input, build with
 `cargo build --locked --features kafka`.

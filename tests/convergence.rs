@@ -2,7 +2,7 @@ use icepack::{Pipeline, Settings};
 use icepack_commit::{Catalog, Mode, Spec};
 use icepack_compact::{Codec, Layout};
 use icepack_ingest::{Delivery, Simulation};
-use icepack_state::{Event, Op};
+use icepack_state::{Event, Op, Seq};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
@@ -35,6 +35,70 @@ fn event(n: u8) -> Event {
     e.shop_id = e.id % 2;
     e.day += (n / 8) as i32;
     e
+}
+
+#[test]
+fn latest_update_and_delete_survive_reordered_delivery_and_restart() {
+    let change = |pos, op, amount| Event {
+        shop_id: 1,
+        id: 7,
+        seq: Seq {
+            file: 0,
+            pos,
+            index: 0,
+        },
+        op,
+        day: 20_000,
+        version: 1,
+        amount,
+        status: "paid".into(),
+        currency: "CAD".into(),
+        note: None,
+    };
+    let latest = change(30, Op::Update, 300);
+    let delete = change(50, Op::Delete, 0);
+    let push = |p: &mut Pipeline, offset, event| {
+        p.push(Delivery { offset, event }, |_| Ok(())).unwrap();
+    };
+
+    for mode in [Mode::CopyOnWrite, Mode::MergeOnRead] {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Settings {
+            batch_rows: 2,
+            ..settings(mode, 4)
+        };
+        let mut p = Pipeline::open(tmp.path(), "p0", cfg).unwrap();
+        push(&mut p, 0, change(10, Op::Insert, 100));
+        push(&mut p, 1, latest.clone());
+        push(&mut p, 2, change(20, Op::Update, 200));
+        push(&mut p, 3, latest.clone());
+
+        let cat = Catalog::open(tmp.path()).unwrap();
+        let updated = cat.snapshot(None).unwrap().unwrap();
+        assert_eq!(
+            cat.scan(&updated, 1).unwrap().1,
+            std::slice::from_ref(&latest)
+        );
+
+        push(&mut p, 4, delete.clone());
+        let metrics = p.finish().unwrap();
+        assert_eq!(metrics.duplicate_in_window, 1);
+        assert_eq!(metrics.stale_in_window, 1);
+        assert_eq!(metrics.applied_keys, 2);
+        let deleted = cat.snapshot(None).unwrap().unwrap();
+        assert!(cat.scan(&deleted, 1).unwrap().1.is_empty());
+
+        let mut resumed = Pipeline::open(tmp.path(), "p0", cfg).unwrap();
+        push(&mut resumed, 4, delete.clone());
+        push(&mut resumed, 5, change(40, Op::Update, 400));
+        let metrics = resumed.finish().unwrap();
+        assert_eq!(metrics.skipped_replay, 1);
+        assert_eq!(metrics.received, 1);
+        assert_eq!(metrics.applied_keys, 0);
+        let current = cat.snapshot(None).unwrap().unwrap();
+        assert_eq!(current.offset, 5);
+        assert!(cat.scan(&current, 1).unwrap().1.is_empty());
+    }
 }
 
 proptest! {

@@ -131,3 +131,90 @@ pub fn write_files(
     }
     Ok(files)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use icepack_state::{Op, Seq};
+    use parquet::{arrow::arrow_reader::ParquetRecordBatchReaderBuilder, basic::Encoding};
+
+    #[test]
+    fn parquet_footer_matches_layout_and_rows_round_trip() -> Result<()> {
+        let events: Vec<_> = (0..7)
+            .map(|id| Event {
+                shop_id: 1,
+                id,
+                seq: Seq {
+                    file: 0,
+                    pos: id,
+                    index: 0,
+                },
+                op: Op::Insert,
+                day: 20_000,
+                version: 2,
+                amount: 3_000_000_000 + id,
+                status: "paid".into(),
+                currency: "CAD".into(),
+                note: (id % 2 == 0).then(|| "adjusted".into()),
+            })
+            .collect();
+        for (codec, compression) in [
+            (Codec::Snappy, Compression::SNAPPY),
+            (Codec::Zstd, Compression::ZSTD(Default::default())),
+        ] {
+            let tmp = tempfile::tempdir()?;
+            std::fs::create_dir_all(tmp.path().join("objects/test"))?;
+            let files = write_files(
+                Destination {
+                    root: tmp.path(),
+                    object: "test",
+                    partition: Partition {
+                        bucket: 0,
+                        day: 20_000,
+                    },
+                    schema_version: 2,
+                    content: Content::Data,
+                },
+                Layout {
+                    codec,
+                    group_rows: 3,
+                    ..Layout::default()
+                },
+                events.iter().cloned().map(Ok),
+            )?;
+            assert_eq!(files.len(), 1);
+            let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(
+                tmp.path().join(&files[0].path),
+            )?)?;
+            let groups = reader.metadata().row_groups();
+            assert_eq!(
+                groups
+                    .iter()
+                    .map(|group| group.num_rows())
+                    .collect::<Vec<_>>(),
+                [3, 3, 1]
+            );
+            for column in groups.iter().flat_map(|group| group.columns()) {
+                let name = column.column_descr().name();
+                assert_eq!(column.compression(), compression, "{name}");
+                assert_eq!(
+                    column.encodings().any(|encoding| matches!(
+                        encoding,
+                        Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY
+                    )),
+                    matches!(name, "status" | "currency" | "op"),
+                    "{name}"
+                );
+            }
+            let mut actual = Vec::new();
+            for batch in reader.build()? {
+                icepack_memory::visit(&batch?, |event| {
+                    actual.push(event);
+                    Ok(())
+                })?;
+            }
+            assert_eq!(actual, events);
+        }
+        Ok(())
+    }
+}
