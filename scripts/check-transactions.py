@@ -28,17 +28,55 @@ def snapshot_rows(warehouse, snapshot):
             files.append(str(warehouse / file["path"]))
 
     with duckdb.connect() as con:
+        con.read_parquet(files).create_view("snapshot")
+        con.execute(
+            """
+            CREATE VIEW legs AS
+            SELECT shop_id AS account_id, id AS entry_id, amount AS amount_cents,
+                   CAST(note AS BIGINT) AS account_seq, currency, status,
+                   log_file, log_pos, event_index
+            FROM snapshot
+            """
+        )
+        expect(
+            con.execute(
+                """
+                SELECT entry_id, SUM(amount_cents) AS net_cents
+                FROM legs
+                GROUP BY entry_id
+                HAVING COUNT(*) <> 2 OR COUNT(DISTINCT account_id) <> 2
+                    OR COUNT(DISTINCT currency) <> 1
+                    OR MIN(amount_cents) >= 0 OR net_cents <> 0
+                """
+            ).fetchall(),
+            [],
+        )
+        expect(
+            con.execute(
+                """
+                WITH ordered AS (
+                    SELECT account_id, entry_id, account_seq,
+                           LAG(account_seq) OVER (
+                               PARTITION BY account_id
+                               ORDER BY log_file, log_pos, event_index
+                           ) AS previous_seq
+                    FROM legs
+                )
+                SELECT account_id, entry_id, account_seq, previous_seq
+                FROM ordered
+                WHERE account_seq IS NULL OR account_seq <= previous_seq
+                """
+            ).fetchall(),
+            [],
+        )
         result = con.execute(
             """
-            SELECT shop_id AS account_id, id AS txn_id, amount AS amount_cents,
-                   currency, status
-            FROM read_parquet(?)
-            ORDER BY account_id, txn_id
-            """,
-            [files],
+            SELECT entry_id, account_id, account_seq, amount_cents, currency, status
+            FROM legs
+            ORDER BY entry_id, account_id
+            """
         )
-        columns = [column[0] for column in result.description]
-        return [dict(zip(columns, row)) for row in result.fetchall()]
+        return [column[0] for column in result.description], result.fetchall()
 
 
 def main():
@@ -61,26 +99,29 @@ def main():
             "--input", REPO / "examples/transactions.ndjson",
             "--stream", "transactions-demo",
             "--mode", "cow",
-            "--commit-every", "2",
+            "--commit-every", "4",
         )
         first = icepack(*ingest)
         expect(
-            (first["received"], first["commits"], first["committed_offset"]), (5, 3, 4)
+            (first["received"], first["commits"], first["committed_offset"]), (12, 3, 11)
         )
         snapshot = icepack("inspect")["table"]["snapshot"]
-        rows = snapshot_rows(warehouse, snapshot)
-        expect(rows, [{
-            "account_id": 101,
-            "txn_id": 1001,
-            "amount_cents": 12500,
-            "currency": "CAD",
-            "status": "settled",
-        }])
-        print("DuckDB committed rows:", json.dumps(rows))
+        for version in range(1, snapshot["version"]):
+            prior = icepack("inspect", "--snapshot", str(version))["table"]["snapshot"]
+            snapshot_rows(warehouse, prior)
+        columns, rows = snapshot_rows(warehouse, snapshot)
+        expect(rows, [
+            (1001, 101, 1, 12500, "CAD", "settled"),
+            (1001, 202, 1, -12500, "CAD", "settled"),
+            (1003, 101, 3, -750, "CAD", "settled"),
+            (1003, 202, 3, 750, "CAD", "settled"),
+        ])
+        print("DuckDB committed rows:", json.dumps([dict(zip(columns, row)) for row in rows]))
+        print(f"Verified balanced entries and account order in {snapshot['version']} snapshots")
 
         replay = icepack(*ingest)
         expect(
-            (replay["received"], replay["skipped_replay"], replay["commits"]), (0, 5, 0)
+            (replay["received"], replay["skipped_replay"], replay["commits"]), (0, 12, 0)
         )
         expect(icepack("inspect")["table"]["snapshot"], snapshot)
         print(

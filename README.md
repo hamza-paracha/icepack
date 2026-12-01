@@ -30,13 +30,19 @@ python3 -m venv .venv
 .venv/bin/python scripts/check-transactions.py
 ```
 
-The [fixture](examples/transactions.ndjson) settles one CAD transaction and
-cancels another with a delete. An older update arrives after the cancellation,
-but it can't bring the row back. The script ingests the fixture in copy-on-write
-mode, follows the committed snapshot's manifests, and verifies in DuckDB that
-only the settled transaction remains. The SQL projects the stored fields
-`shop_id`, `id`, and `amount` as `account_id`, `txn_id`, and `amount_cents`.
-Replaying the file skips all five events and publishes no new snapshot.
+The [fixture](examples/transactions.ndjson) models each CAD journal entry as two
+legs: a debit and a credit with opposite signed amounts in cents. The demo
+shares an entry ID across the two accounts and stores the per-account sequence
+in the existing `note` field. It settles one pending entry and cancels another
+by deleting both legs. Older updates arrive after the cancellation but can't
+bring the legs back.
+
+The script ingests the fixture in copy-on-write mode and queries only the
+Parquet files referenced by each committed snapshot. DuckDB checks that each
+entry balances to zero and account sequences increase in source order. The
+latest snapshot has two settled entries and no cancelled legs. Replaying the
+file skips all 12 events and publishes no new snapshot. These are demo checks,
+not ledger rules enforced by icepack itself.
 
 The demo runs from NDJSON and doesn't need a broker. For a stream, icepack
 can consume normalized CDC JSON from an assigned Kafka partition; build with
@@ -55,18 +61,27 @@ flowchart TD
 ```
 
 **Ordering.** The input offset tells icepack where to resume reading. To decide
-which change wins for a key `(shop_id, id)`, it compares the source log file,
-byte position, and event index, in that order. A repeat of all three is a duplicate.
+which change wins for a key `(shop_id, id)`, it compares the source log file
+number, byte position, and event index, in that order. A repeat of all three is
+a duplicate. That assumes one source order, as with one Kafka partition or a
+single source log. Multiple partitions would need a common ordering for each
+key (such as a partition offset if every change for that key stays in one
+partition) or a globally comparable sequence such as a shared log index.
 If a delete at position 120 arrives before an update at 118 in the same file,
 icepack keeps the delete's coordinates (a tombstone). The late update can't
 bring the row back.
 
 **Memory and layout.** When the Arrow batch fills, icepack pauses input and
 stages the changes in SQLite. That budget covers the input buffers, not the
-whole process. The default writer sorts by shop and ID and rewrites only the
-affected shop-bucket/day partitions. Sorting nearby IDs together makes the
-min/max bounds in each Parquet row group useful: a scan for shop 7 can skip a
-group whose shop IDs range from 32 to 63 without reading its rows.
+whole process. The writer sorts by shop and ID, so a scan for shop 7 can skip a
+Parquet row group whose shop IDs range from 32 to 63.
+
+**Write modes.** Copy-on-write rewrites the affected shop-bucket/day partitions,
+so even a small change can rewrite many rows. Merge-on-read writes new rows
+and equality-delete files instead, avoiding that rewrite but requiring the
+reader to apply deletes. Position deletes (as in Iceberg v2) or deletion
+vectors (as in Iceberg v3) could be future ways to mark exact rows by file and
+position; icepack doesn't implement either.
 
 **A file on disk isn't a commit.** The writer syncs the Parquet files and their
 manifests before SQLite publishes the snapshot head, key state, and input offset

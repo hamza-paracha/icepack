@@ -1,5 +1,12 @@
-{"offset":0,"event":{"shop_id":101,"id":1001,"seq":{"file":1,"pos":10,"index":0},"op":"insert","day":20000,"version":1,"amount":12500,"status":"pending","currency":"CAD"}}
-{"offset":1,"event":{"shop_id":101,"id":1002,"seq":{"file":1,"pos":20,"index":0},"op":"insert","day":20000,"version":1,"amount":3000,"status":"pending","currency":"CAD"}}
-{"offset":2,"event":{"shop_id":101,"id":1001,"seq":{"file":1,"pos":30,"index":0},"op":"update","day":20000,"version":1,"amount":12500,"status":"settled","currency":"CAD"}}
-{"offset":3,"event":{"shop_id":101,"id":1002,"seq":{"file":1,"pos":50,"index":0},"op":"delete","day":20000,"version":1,"amount":3000,"status":"cancelled","currency":"CAD"}}
-{"offset":4,"event":{"shop_id":101,"id":1002,"seq":{"file":1,"pos":40,"index":0},"op":"update","day":20000,"version":1,"amount":3000,"status":"pending","currency":"CAD"}}
+{"offset":0,"event":{"shop_id":101,"id":1001,"seq":{"file":1,"pos":10,"index":0},"op":"insert","day":20000,"version":2,"amount":12500,"status":"pending","currency":"CAD","note":"1"}}
+{"offset":1,"event":{"shop_id":202,"id":1001,"seq":{"file":1,"pos":10,"index":1},"op":"insert","day":20000,"version":2,"amount":-12500,"status":"pending","currency":"CAD","note":"1"}}
+{"offset":2,"event":{"shop_id":101,"id":1002,"seq":{"file":1,"pos":20,"index":0},"op":"insert","day":20000,"version":2,"amount":3000,"status":"pending","currency":"CAD","note":"2"}}
+{"offset":3,"event":{"shop_id":202,"id":1002,"seq":{"file":1,"pos":20,"index":1},"op":"insert","day":20000,"version":2,"amount":-3000,"status":"pending","currency":"CAD","note":"2"}}
+{"offset":4,"event":{"shop_id":101,"id":1001,"seq":{"file":1,"pos":30,"index":0},"op":"update","day":20000,"version":2,"amount":12500,"status":"settled","currency":"CAD","note":"1"}}
+{"offset":5,"event":{"shop_id":202,"id":1001,"seq":{"file":1,"pos":30,"index":1},"op":"update","day":20000,"version":2,"amount":-12500,"status":"settled","currency":"CAD","note":"1"}}
+{"offset":6,"event":{"shop_id":101,"id":1002,"seq":{"file":1,"pos":50,"index":0},"op":"delete","day":20000,"version":2,"amount":3000,"status":"cancelled","currency":"CAD","note":"2"}}
+{"offset":7,"event":{"shop_id":202,"id":1002,"seq":{"file":1,"pos":50,"index":1},"op":"delete","day":20000,"version":2,"amount":-3000,"status":"cancelled","currency":"CAD","note":"2"}}
+{"offset":8,"event":{"shop_id":101,"id":1003,"seq":{"file":1,"pos":60,"index":0},"op":"insert","day":20000,"version":2,"amount":-750,"status":"settled","currency":"CAD","note":"3"}}
+{"offset":9,"event":{"shop_id":202,"id":1003,"seq":{"file":1,"pos":60,"index":1},"op":"insert","day":20000,"version":2,"amount":750,"status":"settled","currency":"CAD","note":"3"}}
+{"offset":10,"event":{"shop_id":101,"id":1002,"seq":{"file":1,"pos":40,"index":0},"op":"update","day":20000,"version":2,"amount":3000,"status":"pending","currency":"CAD","note":"2"}}
+{"offset":11,"event":{"shop_id":202,"id":1002,"seq":{"file":1,"pos":40,"index":1},"op":"update","day":20000,"version":2,"amount":-3000,"status":"pending","currency":"CAD","note":"2"}}
