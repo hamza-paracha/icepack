@@ -1,27 +1,14 @@
 # icepack
 
-icepack is a local lakehouse-style pipeline in Rust that turns change data
-capture (CDC) into queryable Parquet snapshots. A transaction can arrive as
-pending, settle later, or be cancelled. icepack uses the source order of those
-changes to publish the current state, even when input is replayed or arrives
-out of order.
+icepack is a single-node Rust pipeline that turns change data capture (CDC)
+into queryable Parquet snapshots. It answers a question that matters for both
+financial transactions and analytical tables: after late changes, deletes,
+or a restart, which rows can a reader trust? icepack keeps the latest change
+per key and publishes the resulting files and input checkpoint together.
 
-## Why I built it
+## Quickstart
 
-I like working with data, and I built this to better understand the datasets I
-work with at RBC. When I query a table, I usually see the end result. I wanted
-to see the steps before that: what happens when updates arrive out of order,
-and what happens to my numbers if a pipeline stops halfway through and runs
-again?
-
-This is a personal project, so I use synthetic data to try those cases
-locally. It's something I want to carry into future data science and
-engineering work: being able to explain where a number came from, or fix the
-pipeline when it doesn't add up.
-
-## Try the transaction CDC demo
-
-From the repo root, with Rust and Python 3 (including `venv`):
+From the repository root, with Rust and Python 3 (including `venv`):
 
 ```sh
 cargo build --locked
@@ -30,106 +17,146 @@ python3 -m venv .venv
 .venv/bin/python scripts/check-transactions.py
 ```
 
-The [fixture](examples/transactions.ndjson) models each CAD journal entry as two
-legs: a debit and a credit with opposite signed amounts in cents. The demo
-shares an entry ID across the two accounts and stores the per-account sequence
-in the existing `note` field. It settles one pending entry and cancels another
-by deleting both legs. Older updates arrive after the cancellation but can't
-bring the legs back.
+The [transaction fixture](examples/transactions.ndjson) settles one pending
+CAD journal entry, cancels another by deleting both legs, and then delivers
+older updates for the cancelled entry. The script follows each committed
+snapshot's manifests and queries only the referenced Parquet files in
+DuckDB. The latest snapshot contains two settled entries and no cancelled
+legs. The check ends with:
 
-The script ingests the fixture in copy-on-write mode and queries only the
-Parquet files referenced by each committed snapshot. DuckDB checks that each
-entry balances to zero and account sequences increase in source order. The
-latest snapshot has two settled entries and no cancelled legs. Replaying the
-file skips all 12 events and publishes no new snapshot. These are demo checks,
-not ledger rules enforced by icepack itself.
+```text
+Verified balanced entries and account order in 3 snapshots
+Replay: skipped 12 events, published 0 snapshots
+```
 
-The demo runs from NDJSON and doesn't need a broker. For a stream, icepack
-can consume normalized CDC JSON from an assigned Kafka partition; build with
-`cargo build --locked --features kafka` and see `target/debug/icepack kafka --help`.
-The [generated-data replay check](scripts/check-replay.sh) takes Bash and `jq`.
+The demo reads NDJSON and needs no broker. For Kafka input, build with
+`cargo build --locked --features kafka` and run
+`target/debug/icepack kafka --help`. Kafka input accepts normalized CDC JSON
+from an explicitly assigned partition.
 
-## How it works
+## Architecture
 
 ```mermaid
 flowchart TD
-    Source["CDC input: generated, NDJSON, or Kafka"] --> Arrow["Pipeline: bounded Arrow RecordBatches"]
-    Arrow --> Stage["SQLite staging: keep the newest change per key"]
-    Stage --> State["Compare against committed state, including tombstones"]
-    State --> Files["Write and sync Parquet files and manifests"]
-    Files --> Commit["SQLite WAL transaction: publish snapshot head, key state, and offset"]
+    Source["CDC: NDJSON, Kafka, or generator"] --> Arrow["Bounded Arrow batches"]
+    Arrow --> Stage["SQLite staging: latest change per key"]
+    Stage --> State["Check committed state and tombstones"]
+    State --> Files["Write and sync Parquet and manifests"]
+    Files --> Publish["SQLite transaction: publish snapshot, state, and offset"]
 ```
 
-**Ordering.** The input offset tells icepack where to resume reading. To decide
-which change wins for a key `(shop_id, id)`, it compares the source log file
-number, byte position, and event index, in that order. A repeat of all three is
-a duplicate. That assumes one source order, as with one Kafka partition or a
-single source log. Multiple partitions would need a common ordering for each
-key (such as a partition offset if every change for that key stays in one
-partition) or a globally comparable sequence such as a shared log index.
-If a delete at position 120 arrives before an update at 118 in the same file,
-icepack keeps the delete's coordinates (a tombstone). The late update can't
-bring the row back.
+SQLite's write-ahead log (WAL) is its own journal, not a separate CDC log.
+Readers use the published snapshot to find the current manifests; a Parquet
+file on disk is not by itself part of a committed snapshot.
 
-**Memory and layout.** When the Arrow batch fills, icepack pauses input and
-stages the changes in SQLite. That budget covers the input buffers, not the
-whole process. The writer sorts by shop and ID, so a scan for shop 7 can skip a
-Parquet row group whose shop IDs range from 32 to 63.
+## Correctness guarantees
 
-**Write modes.** Copy-on-write rewrites the affected shop-bucket/day partitions,
-so even a small change can rewrite many rows. Merge-on-read writes new rows
-and equality-delete files instead, avoiding that rewrite but requiring the
-reader to apply deletes. Position deletes (as in Iceberg v2) or deletion
-vectors (as in Iceberg v3) could be future ways to mark exact rows by file and
-position; icepack doesn't implement either.
+- **Idempotent replay.** On restart, transport offsets at or below the
+  committed checkpoint are skipped. The transport offset tells the reader
+  where to resume, not which source change wins.
+- **Latest state per key.** For each `(shop_id, id)`, the greatest source
+  sequence wins, ordered by source log file number, byte position, and event
+  index. An equal sequence does not replace an existing change.
+- **Deletes survive late updates.** A delete removes the live row but keeps
+  its sequence as a tombstone. An older update cannot revive it, even after
+  a restart.
+- **Atomic snapshot publication.** The writer syncs Parquet files and
+  manifests first. One SQLite transaction then publishes the new snapshot
+  head, key state, and checkpoint. A crash before publication leaves the
+  previous snapshot readable. If another writer advances the head first,
+  the writer rechecks its changes against the new state before retrying.
 
-**A file on disk isn't a commit.** The writer syncs the Parquet files and their
-manifests before SQLite publishes the snapshot head, key state, and input offset
-in one transaction. The write-ahead log (WAL) is SQLite's own journal, not a
-separate CDC log. The transaction publishes only if the previous snapshot is
-still current. If another writer has committed first, icepack checks the changes
-against the new state and retries. If it crashes before publication, readers
-still see the old snapshot and the next run resumes from its checkpoint. The
-[transaction tests](tests/transactions.rs) exercise both cases.
+The demo checks a separate, application-level invariant: each journal entry
+has a debit and credit in the same currency that sum to zero, and account
+sequences increase in source order. It uses the existing `id` field for the
+shared entry ID and `note` for the per-account sequence. These checks are
+not ledger rules enforced by the pipeline.
 
-The Parquet files are standard. The catalog is local to icepack: it borrows
-the idea of snapshots from Apache Iceberg, but it isn't an Iceberg table.
-Query only the files referenced by a committed copy-on-write snapshot, not
-every file in the warehouse. Merge-on-read snapshots also require applying
-equality deletes.
+## Storage layout
 
-## Milestones
+- **Partitions and pruning.** The writer partitions rows by shop bucket and
+  UTC day, then sorts by shop and ID within each partition. When a scan
+  filters on shop, Parquet min/max statistics can rule out unrelated row
+  groups before reading their rows.
+- **Row groups and files.** The default row-group limit is 8,192 rows
+  (`--row-group-rows`). The separate 128 MiB target (`--target-bytes`) is
+  approximate and applies to a whole file, not a row group.
+- **Encoding.** Snappy is the default codec; Zstd is available via
+  `--compression zstd`. Dictionary encoding is enabled only for `status`,
+  `currency`, and `op` when those columns are present.
 
-- **M2 — CDC deduplication and latest state.** Replay resumes from a committed
-  input offset. For each primary key, the newest source-sequenced change wins.
-  A delete removes the row from the live view but keeps its source sequence so
-  an older update cannot bring it back.
-- **M3 — Parquet layout.** The writer builds Arrow record batches from row
-  values, then writes Parquet with Snappy or Zstd compression and dictionaries
-  for `status`, `currency`, and `op`. The default row-group limit is 8,192 rows;
-  128 MiB is the approximate target for a whole file, not a row group.
-
-## Benchmarks
+## Local benchmarks
 
 ```sh
 cargo run --locked --release -- bench --records 10000 --shops 8
 ```
 
-This local benchmark writes the same 10,000 rows two ways: one file per row,
-then a batched write. Both use one partition and Snappy compression. These
-figures are from one local run; they are not production estimates.
+This experiment writes the same 10,000 synthetic rows as one file per row
+and as a compacted layout. Both use one partition and Snappy. The table
+reports one local run; the scan returned identical rows in both layouts.
 
 | Local measurement | One row per file | Compacted |
 | --- | ---: | ---: |
 | Data files written | 10,000 | 1 |
-| Parquet file bytes on disk | 27,357,052 | 127,504 |
+| Parquet data-file bytes on disk | 27,357,052 | 127,504 |
 | Files opened for shop 0 | 1,250 | 1 |
 | Parquet bytes requested for shop 0 | 3,242,946 | 102,500 |
 | Rows returned for shop 0 | 1,250 | 1,250 |
 
-![The compacted layout stores 127,504 of 27,357,052 original Parquet bytes and requests 102,500 of 3,242,946 original bytes for a shop 0 scan.](docs/layout-benchmark.svg)
+![Bar chart comparing Parquet bytes on disk and bytes requested for a shop 0 scan before and after compaction.](docs/layout-benchmark.svg)
 
-Bytes on disk measure all output files; scan bytes measure what the Parquet
-reader requested for one shop. Neither measures query speed.
-To try a different batch size or reorder window, run
-`target/debug/icepack simulate --help`.
+Bytes on disk cover all output Parquet data files. Scan bytes count what the
+local Parquet reader requested for one shop, not total file size or query
+latency. For separate local timings of ingestion through publication and
+file writing, run the [Criterion suite](benches/pipeline.rs):
+
+```sh
+cargo bench --locked --bench pipeline
+```
+
+## Design boundaries
+
+- **One source order.** Log coordinates must be comparable for a key. The
+  demo uses a single source log, and the Kafka reader consumes one assigned
+  partition. A multi-partition source would need a reliable per-key sequence
+  (for example, offsets when a key never changes partitions) or a common log
+  index. Offsets from different partitions are not a global sequence.
+- **Write cost versus read cost.** Copy-on-write rewrites the live data in
+  affected shop-bucket/day partitions, so a small change can rewrite many
+  rows. Merge-on-read writes new rows and equality deletes instead; readers
+  must combine them. Position deletes and deletion vectors are possible
+  future work, not supported formats.
+- **Local catalog, standard files.** The SQLite catalog is not an Iceberg
+  table. A generic Parquet reader can read the data files referenced by a
+  copy-on-write snapshot, as the DuckDB demo does. Globbing the warehouse can
+  include historical files, and reading merge-on-read files directly does
+  not apply their deletes.
+- **Bounded input buffers, not zero-copy.** The ingestion budget covers the
+  Arrow input buffers, not total process memory. Building Arrow batches
+  copies row values into column builders.
+
+## Repository map
+
+| Path | Responsibility |
+| --- | --- |
+| [`src/`](src/) | CLI, pipeline orchestration, and the layout experiment |
+| [`icepack-ingest`](crates/icepack-ingest/) and [`icepack-state`](crates/icepack-state/) | Input adapters, simulation, event schema, and source ordering |
+| [`icepack-memory`](crates/icepack-memory/) | Arrow batch construction and input buffer budget |
+| [`icepack-compact`](crates/icepack-compact/) | Parquet writing, metadata, and scan pruning |
+| [`icepack-commit`](crates/icepack-commit/) | SQLite key state, manifests, and snapshot publication |
+
+## Testing
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+cargo test --locked --workspace --all-features
+```
+
+The all-features build includes Kafka and requires a C toolchain and CMake.
+The [convergence tests](tests/convergence.rs) cover reordered updates,
+tombstones, and restart in both write modes. The
+[publication tests](tests/transactions.rs) cover competing writers and an
+interrupted commit. CI also runs the
+[restart smoke test](scripts/check-replay.sh) (Bash and `jq`) and the
+[DuckDB transaction check](scripts/check-transactions.py) from the quickstart.
