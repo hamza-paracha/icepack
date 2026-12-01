@@ -1,10 +1,10 @@
 # icepack
 
-icepack is a Rust tool that turns a change data capture (CDC) stream into
-Parquet snapshots you can query. Say a shop creates an order, marks it as paid,
-and then sends the payment update again. That's three events, but if you're
-counting orders, you still want one row. icepack keeps track of which change
-is current and writes the rows together in Parquet files.
+icepack is a local lakehouse-style pipeline in Rust that turns change data
+capture (CDC) into queryable Parquet snapshots. A transaction can arrive as
+pending, settle later, or be cancelled. icepack uses the source order of those
+changes to publish the current state, even when input is replayed or arrives
+out of order.
 
 ## Why I built it
 
@@ -14,24 +14,34 @@ to see the steps before that: what happens when updates arrive out of order,
 and what happens to my numbers if a pipeline stops halfway through and runs
 again?
 
-This is a personal project, so I use generated shop data to try those cases
+This is a personal project, so I use synthetic data to try those cases
 locally. It's something I want to carry into future data science and
 engineering work: being able to explain where a number came from, or fix the
 pipeline when it doesn't add up.
 
-## Run it twice
+## Try the transaction CDC demo
 
-From the repo root, with Rust, Bash, and `jq` installed:
+From the repo root, with Rust and Python 3 (including `venv`):
 
 ```sh
 cargo build --locked
-bash scripts/check-replay.sh
+python3 -m venv .venv
+.venv/bin/python -m pip install duckdb==1.5.6
+.venv/bin/python scripts/check-transactions.py
 ```
 
-The [demo](scripts/check-replay.sh) feeds in 1,024 changes and saves a snapshot
-every 256 events. Then it starts a fresh process with the same input file. The
-first run commits four snapshots. The second skips all 1,024 events and commits
-zero. You don't need Kafka to try it.
+The [fixture](examples/transactions.ndjson) settles one CAD transaction and
+cancels another with a delete. An older update arrives after the cancellation,
+but it can't bring the row back. The script ingests the fixture in copy-on-write
+mode, follows the committed snapshot's manifests, and verifies in DuckDB that
+only the settled transaction remains. The SQL projects the stored fields
+`shop_id`, `id`, and `amount` as `account_id`, `txn_id`, and `amount_cents`.
+Replaying the file skips all five events and publishes no new snapshot.
+
+The demo runs from NDJSON and doesn't need a broker. For a stream, icepack
+can consume normalized CDC JSON from an assigned Kafka partition; build with
+`cargo build --locked --features kafka` and see `target/debug/icepack kafka --help`.
+The [generated-data replay check](scripts/check-replay.sh) takes Bash and `jq`.
 
 ## How it works
 
@@ -49,7 +59,7 @@ which change wins for a key `(shop_id, id)`, it compares the source log file,
 byte position, and event index, in that order. A repeat of all three is a duplicate.
 If a delete at position 120 arrives before an update at 118 in the same file,
 icepack keeps the delete's coordinates (a tombstone). The late update can't
-bring the order back.
+bring the row back.
 
 **Memory and layout.** When the Arrow batch fills, icepack pauses input and
 stages the changes in SQLite. That budget covers the input buffers, not the
@@ -69,6 +79,9 @@ still see the old snapshot and the next run resumes from its checkpoint. The
 
 The Parquet files are standard. The catalog is local to icepack: it borrows
 the idea of snapshots from Apache Iceberg, but it isn't an Iceberg table.
+Query only the files referenced by a committed copy-on-write snapshot, not
+every file in the warehouse. Merge-on-read snapshots also require applying
+equality deletes.
 
 ## Milestones
 
@@ -76,10 +89,10 @@ the idea of snapshots from Apache Iceberg, but it isn't an Iceberg table.
   input offset. For each primary key, the newest source-sequenced change wins.
   A delete removes the row from the live view but keeps its source sequence so
   an older update cannot bring it back.
-- **M3 — Parquet layout.** The writer converts rows to Arrow record batches and
-  writes Parquet with a configurable row-group limit and Snappy or Zstd
-  compression. It enables dictionary encoding for `status`, `currency`, and
-  `op`.
+- **M3 — Parquet layout.** The writer builds Arrow record batches from row
+  values, then writes Parquet with Snappy or Zstd compression and dictionaries
+  for `status`, `currency`, and `op`. The default row-group limit is 8,192 rows;
+  128 MiB is the approximate target for a whole file, not a row group.
 
 ## Benchmarks
 
@@ -104,5 +117,4 @@ figures are from one local run; they are not production estimates.
 Bytes on disk measure all output files; scan bytes measure what the Parquet
 reader requested for one shop. Neither measures query speed.
 To try a different batch size or reorder window, run
-`target/debug/icepack simulate --help`. For Kafka input, build with
-`cargo build --locked --features kafka`.
+`target/debug/icepack simulate --help`.

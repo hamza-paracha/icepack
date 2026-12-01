@@ -37,3 +37,8 @@ jobs:
         run: |
           cargo build --locked --all-features --bin icepack
           bash scripts/check-replay.sh target/debug/icepack
+      - name: Query the committed transaction snapshot with DuckDB
+        run: |
+          python3 -m venv "$RUNNER_TEMP/icepack-duckdb"
+          "$RUNNER_TEMP/icepack-duckdb/bin/python" -m pip install duckdb==1.5.6
+          "$RUNNER_TEMP/icepack-duckdb/bin/python" scripts/check-transactions.py
