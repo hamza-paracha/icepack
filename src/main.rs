@@ -86,7 +86,12 @@ async fn main() -> Result<()> {
             Ok(out.flush()?)
         }
         Command::Gc { apply } => print(json!({"applied":apply,"orphans":orphans(root,apply)?})),
-        Command::Bench { records, shops } => experiment::run(records, shops),
+        Command::Bench {
+            records,
+            shops,
+            runs,
+            micro_batch_rows,
+        } => experiment::run(records, shops, runs, micro_batch_rows),
         #[cfg(feature = "kafka")]
         Command::Kafka {
             brokers,

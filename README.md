@@ -34,6 +34,25 @@ The demo reads NDJSON and needs no broker. For Kafka input, build with
 `target/debug/icepack kafka --help`. Kafka input accepts normalized CDC JSON
 from an explicitly assigned partition.
 
+### Kafka smoke test
+
+With Docker Compose, Bash, and `jq`, run this from the repository root:
+
+```sh
+docker compose up -d --wait kafka
+cargo build --locked --features kafka --bin icepack
+ICEPACK_KAFKA_BROKERS=127.0.0.1:9092 \
+ICEPACK_KAFKA_CONTAINER="$(docker compose ps -q kafka)" \
+  bash scripts/check-kafka.sh target/debug/icepack
+docker compose down
+```
+
+The smoke test publishes an insert and an update, runs the Kafka CLI twice,
+and checks that the second process resumes at the next broker offset and
+publishes the updated row. Use `127.0.0.1:9092` from the host or
+`kafka:29092` from another Compose container. This single-node, plaintext
+broker is for local testing.
+
 ## Architecture
 
 ```mermaid
@@ -88,26 +107,46 @@ not ledger rules enforced by the pipeline.
 ## Local benchmarks
 
 ```sh
-cargo run --locked --release -- bench --records 10000 --shops 8
+cargo run --locked --release -- bench --records 10000 --shops 8 --runs 6 --micro-batch-rows 500
 ```
 
-This experiment writes the same 10,000 synthetic rows as one file per row
-and as a compacted layout. Both use one partition and Snappy. The table
-reports one local run; the scan returned identical rows in both layouts.
+The benchmark generates 10,000 unique rows for eight shops once, then writes
+the same input using three layouts. All use one partition and Snappy:
 
-| Local measurement | One row per file | Compacted |
-| --- | ---: | ---: |
-| Data files written | 10,000 | 1 |
-| Parquet data-file bytes on disk | 27,357,052 | 127,504 |
-| Files opened for shop 0 | 1,250 | 1 |
-| Parquet bytes requested for shop 0 | 3,242,946 | 102,500 |
-| Rows returned for shop 0 | 1,250 | 1,250 |
+- **One row per file:** the original small-file stress baseline.
+- **500-row micro-batch:** an append-only writer flushes one Parquet file per
+  500 records in arrival order (like a count-based Kafka consumer sink).
+- **Compacted:** icepack stages the input, sorts by shop and ID, and publishes
+  one copy-on-write snapshot.
 
-![Bar chart comparing Parquet bytes on disk and bytes requested for a shop 0 scan before and after compaction.](docs/layout-benchmark.svg)
+Each run uses a fresh directory, rotates the order of the layouts, and scans
+shop 0 immediately after the write without clearing the OS cache. Every scan
+is checked against the expected rows. The write timing includes file syncs;
+for icepack it also includes opening the catalog, staging, and publishing the
+snapshot. The baselines do not maintain a catalog or durable checkpoints.
+The benchmark does not include network I/O.
 
-Bytes on disk cover all output Parquet data files. Scan bytes count what the
-local Parquet reader requested for one shop, not total file size or query
-latency. For separate local timings of ingestion through publication and
+Measured over six runs on an Ubuntu 22.04 VM (4 vCPUs, Intel Xeon x86-64,
+15 GiB RAM, ext4), using Rust 1.94.1 in release mode. Timings are median
+[min–max]; file, byte, and row counts were identical across runs.
+
+| Local measurement | One row per file | 500-row micro-batch | Compacted |
+| --- | ---: | ---: | ---: |
+| Write time (ms) | 2,773.4 [2,596.9–3,334.6] | 12.9 [10.2–16.7] | 88.7 [85.2–93.1] |
+| Shop 0 scan time (ms) | 322.39 [319.90–475.33] | 7.01 [6.91–7.21] | 1.86 [1.85–1.88] |
+| Data files written | 10,000 | 20 | 1 |
+| Parquet data-file bytes on disk | 27,357,052 | 184,246 | 127,504 |
+| Files opened for shop 0 | 1,250 | 20 | 1 |
+| Parquet bytes requested for shop 0 | 3,242,946 | 181,086 | 102,500 |
+| Rows returned for shop 0 | 1,250 | 1,250 | 1,250 |
+
+![Parquet bytes on disk and requested by the shop 0 scan for all three layouts.](docs/layout-benchmark.svg)
+
+Compared with the micro-batch writer, icepack took longer to write and
+publish the snapshot, but used 30.8% fewer Parquet bytes on disk and requested
+43.4% fewer bytes for the shop 0 scan. On-disk bytes exclude the catalog and
+manifests; scan bytes count what the Parquet reader requested, not physical
+disk I/O. For separate local timings of ingestion through publication and
 file writing, run the [Criterion suite](benches/pipeline.rs):
 
 ```sh
@@ -160,3 +199,9 @@ tombstones, and restart in both write modes. The
 interrupted commit. CI also runs the
 [restart smoke test](scripts/check-replay.sh) (Bash and `jq`) and the
 [DuckDB transaction check](scripts/check-transactions.py) from the quickstart.
+A separate CI job runs the [Kafka smoke test](scripts/check-kafka.sh) against
+a Kafka service container.
+
+## License
+
+[MIT](LICENSE)
