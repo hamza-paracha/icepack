@@ -3,7 +3,10 @@ use icepack::Settings;
 use icepack_commit::{Mode, Spec};
 use icepack_compact::{Codec, Layout};
 use icepack_ingest::Simulation;
-use std::{num::NonZeroU16, path::PathBuf};
+use std::{
+    num::{NonZeroU16, NonZeroUsize},
+    path::PathBuf,
+};
 
 #[derive(Parser)]
 #[command(
@@ -65,12 +68,17 @@ pub enum Command {
         #[arg(long)]
         apply: bool,
     },
-    /// Measure baseline and compacted layouts on the same live records
+    /// Compare repeated writes and scans of three layouts on the same live records
     Bench {
         #[arg(long, default_value_t = 1000)]
         records: usize,
         #[arg(long, default_value = "8")]
         shops: NonZeroU16,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=100))]
+        runs: u32,
+        /// Flush this many arrivals per file in the micro-batch baseline
+        #[arg(long, default_value = "500")]
+        micro_batch_rows: NonZeroUsize,
     },
     #[cfg(feature = "kafka")]
     /// Consume normalized CDC JSON records from an explicitly assigned Kafka partition
