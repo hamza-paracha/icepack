@@ -324,7 +324,7 @@ def sail_expire(name):
     """Deletes the data and delete files the current snapshot no longer references.
     The pysail release has no expire_snapshots procedure; icepack's expire does the
     same file cleanup."""
-    live = {path for _, path in iceberg_files(name)}
+    live = {path for _, path in run.iceberg_files(name)}
     removed = 0
     for path in (iceberg_path(name) / "data").rglob("*"):
         if path.is_file() and path not in live:
@@ -362,13 +362,11 @@ def compact_sail(name, memory_mb):
             ("127.0.0.1", SAIL_PORT), timeout=1).close() or True)
         spark = SparkSession.builder.remote(f"sc://127.0.0.1:{SAIL_PORT}").getOrCreate()
         spark.sql(f"CREATE TABLE {name} USING iceberg LOCATION '/warehouse/bench/{name}'")
-        # pysail does not implement remove-dangling-deletes or
-        # rewrite_position_delete_files yet.
+        # pysail's rewrite_data_files refuses tables with delete files, so the table
+        # is rewritten whole with the deletes applied, which is what rewrite-all does.
         procedure = time.monotonic()
-        data = spark.sql(f"""CALL system.rewrite_data_files(
-            table => '{name}', options => map('rewrite-all', 'true'))""").collect()[0]
-        result = {"procedure_seconds": time.monotonic() - procedure,
-                  "rewrite_data_files": data.asDict()}
+        spark.sql(f"INSERT OVERWRITE {name} SELECT * FROM {name}").collect()
+        result = {"procedure_seconds": time.monotonic() - procedure}
         spark.stop()
     except Exception as e:  # the server died or the procedure failed
         error = e
