@@ -13,7 +13,6 @@ pub use model::{Manifest, ManifestRef, Mode, Snapshot, Spec, load, object_path};
 
 use anyhow::{Result, ensure};
 use arrow_array::RecordBatch;
-use fs2::FileExt;
 use icepack_compact::Layout;
 use icepack_state::Decision;
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -53,11 +52,11 @@ impl Warehouse {
         );
         fs::create_dir_all(root)?;
         let guard = lease(root)?;
-        FileExt::lock_shared(&guard)?;
+        guard.lock_shared()?;
         // The initial WAL transition can return SQLITE_BUSY immediately even
         // with a busy timeout. Serialize bootstrap only, not encoding or CAS.
         let bootstrap = lock_file(&root.join("bootstrap.lock"))?;
-        FileExt::lock_exclusive(&bootstrap)?;
+        bootstrap.lock()?;
         fs::create_dir_all(root.join("objects"))?;
         let db = Connection::open(root.join("catalog.sqlite"))?;
         index::configure(&db)?;
@@ -97,15 +96,18 @@ impl Warehouse {
         let tx = self.db.transaction()?;
         let (mut duplicates, mut stale) = (0, 0);
         let mut version = self.version;
-        icepack_memory::visit(&batch, |e| {
-            version = version.max(e.version);
-            match index::stage(&tx, self.spec.buckets, e)? {
-                Decision::Duplicate => duplicates += 1,
-                Decision::Stale => stale += 1,
-                Decision::Apply => (),
-            }
-            Ok(())
-        })?;
+        {
+            let mut stage = index::Stage::new(&tx, self.spec.buckets)?;
+            icepack_memory::visit(&batch, |e| {
+                version = version.max(e.version);
+                match stage.row(e)? {
+                    Decision::Duplicate => duplicates += 1,
+                    Decision::Stale => stale += 1,
+                    Decision::Apply => (),
+                }
+                Ok(())
+            })?;
+        }
         tx.commit()?;
         self.last = last_offset;
         self.version = version;

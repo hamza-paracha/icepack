@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="284" viewBox="0 0 720 284" role="img" aria-labelledby="title desc">
   <title id="title">Parquet bytes before and after compaction</title>
-  <desc id="desc">Compared with the 500-row micro-batch, compaction uses 30.8 percent fewer bytes on disk and requests 43.4 percent fewer bytes for a scan of shop 0. Each group is scaled to its one-row-per-file baseline.</desc>
+  <desc id="desc">Compared with the 500-row micro-batch, compaction uses 30.7 percent fewer bytes on disk and requests 43.3 percent fewer bytes for a scan of shop 0. Each group is scaled to its one-row-per-file baseline.</desc>
   <rect width="720" height="284" rx="12" fill="#f4f7fb"/>
   <g font-family="system-ui, sans-serif" fill="#17263b">
     <text x="24" y="33" font-size="19" font-weight="bold">Parquet bytes before and after compaction</text>
@@ -9,27 +9,27 @@
     <text x="24" y="109" font-size="13">One row per file</text>
     <text x="24" y="133" font-size="13">500-row micro-batch</text>
     <text x="24" y="157" font-size="13">Compacted</text>
-    <text x="664" y="109" font-size="13" text-anchor="end">27,357,052 B</text>
-    <text x="664" y="133" font-size="13" text-anchor="end">184,246 B</text>
-    <text x="664" y="157" font-size="13" text-anchor="end">127,504 B</text>
+    <text x="664" y="109" font-size="13" text-anchor="end">27,247,052 B</text>
+    <text x="664" y="133" font-size="13" text-anchor="end">184,026 B</text>
+    <text x="664" y="157" font-size="13" text-anchor="end">127,482 B</text>
     <text x="24" y="190" font-size="15" font-weight="bold">Shop 0 scan</text>
     <text x="24" y="212" font-size="13">One row per file</text>
     <text x="24" y="236" font-size="13">500-row micro-batch</text>
     <text x="24" y="260" font-size="13">Compacted</text>
-    <text x="664" y="212" font-size="13" text-anchor="end">3,242,946 B</text>
-    <text x="664" y="236" font-size="13" text-anchor="end">181,086 B</text>
-    <text x="664" y="260" font-size="13" text-anchor="end">102,500 B</text>
+    <text x="664" y="212" font-size="13" text-anchor="end">3,229,196 B</text>
+    <text x="664" y="236" font-size="13" text-anchor="end">180,866 B</text>
+    <text x="664" y="260" font-size="13" text-anchor="end">102,478 B</text>
   </g>
   <g fill="#526a86">
     <rect x="175" y="98" width="400" height="14"/>
     <rect x="175" y="201" width="400" height="14"/>
   </g>
   <g fill="#7859a0">
-    <rect x="175" y="122" width="2.69" height="14"/>
-    <rect x="175" y="225" width="22.34" height="14"/>
+    <rect x="175" y="122" width="2.70" height="14"/>
+    <rect x="175" y="225" width="22.40" height="14"/>
   </g>
   <g fill="#00796b">
-    <rect x="175" y="146" width="1.86" height="14"/>
-    <rect x="175" y="249" width="12.64" height="14"/>
+    <rect x="175" y="146" width="1.87" height="14"/>
+    <rect x="175" y="249" width="12.69" height="14"/>
   </g>
 </svg>
