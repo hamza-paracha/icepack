@@ -1,6 +1,7 @@
 //! Local transactional snapshot catalog.
 
 mod catalog;
+mod fault;
 mod gc;
 mod index;
 mod query;
@@ -116,7 +117,10 @@ impl Warehouse {
     }
 
     pub fn commit(&mut self, layout: Layout) -> Result<Published> {
-        self.commit_with(layout, |_, _| Ok(()))
+        self.commit_with(layout, |phase, _| {
+            fault::check(phase);
+            Ok(())
+        })
     }
 
     pub fn commit_with(
@@ -172,6 +176,7 @@ impl Warehouse {
                 if files.is_empty() {
                     continue;
                 }
+                hook(Phase::AfterData, attempt)?;
                 let path = format!("{prefix}/manifest-{}-{}.json", route.bucket, route.day);
                 model::store(
                     &self.root,
@@ -220,9 +225,12 @@ impl Warehouse {
                 tx.rollback()?;
                 continue;
             }
+            hook(Phase::AfterHead, attempt)?;
             index::apply(&tx, &self.stream, self.last)?;
             tx.execute("INSERT INTO history VALUES(?,?)", params![version, object])?;
+            hook(Phase::BeforeCommit, attempt)?;
             tx.commit()?;
+            hook(Phase::AfterCommit, attempt)?;
             return Ok(Published {
                 version,
                 applied,
@@ -238,8 +246,18 @@ impl Warehouse {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
+    /// A partition's Parquet files are written and synced; its manifest is not.
+    AfterData,
+    /// Every data file and manifest is written and synced.
     AfterFiles,
+    /// The manifest list and snapshot are synced; the catalog is untouched.
     BeforePublish,
+    /// Inside the catalog transaction: the head points at the new snapshot.
+    AfterHead,
+    /// Inside the catalog transaction: key state and offset are written too.
+    BeforeCommit,
+    /// The catalog transaction committed; the caller has not been told.
+    AfterCommit,
 }
 
 #[derive(Debug)]

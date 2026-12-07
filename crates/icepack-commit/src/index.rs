@@ -30,6 +30,15 @@ pub fn configure(db: &Connection) -> Result<()> {
             SELECT n.* FROM incoming n LEFT JOIN state s USING(shop,id)
             WHERE s.shop IS NULL OR (n.f,n.p,n.i) > (s.f,s.p,s.i);
     ")?;
+    // A new database only switches to WAL with its first write. If that write
+    // fails and SQLite retries the schema, the file stays in rollback-journal
+    // mode while the pragma above still answered "wal". Switch again now that
+    // the file exists, and refuse to run in any other mode.
+    let journal: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+    ensure!(
+        journal.eq_ignore_ascii_case("wal"),
+        "catalog is in {journal} journal mode, not WAL"
+    );
     Ok(())
 }
 

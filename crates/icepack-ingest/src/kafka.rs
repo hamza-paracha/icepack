@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use icepack_state::Event;
 use rdkafka::consumer::{Consumer, StreamConsumer};
+use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::{ClientConfig, Message, Offset, TopicPartitionList};
 
 use crate::{Delivery, MAX_FRAME, debezium};
@@ -57,7 +58,16 @@ impl Kafka {
     }
 
     pub async fn next(&self) -> Result<Delivery> {
-        let msg = self.consumer.recv().await?;
+        let msg = loop {
+            match self.consumer.recv().await {
+                // librdkafka keeps reconnecting after these; the partition
+                // position is unchanged, so waiting loses nothing.
+                Err(KafkaError::MessageConsumption(
+                    RDKafkaErrorCode::AllBrokersDown | RDKafkaErrorCode::BrokerTransportFailure,
+                )) => continue,
+                other => break other?,
+            }
+        };
         let payload = msg.payload().context("Kafka record has no CDC envelope")?;
         ensure!(payload.len() <= MAX_FRAME, "oversized Kafka record");
         let event = match self.format {
