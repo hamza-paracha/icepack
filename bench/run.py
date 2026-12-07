@@ -37,6 +37,11 @@ PLUGIN_URL = (
     "https://github.com/databricks/iceberg-kafka-connect/releases/download/"
     f"v0.6.19/{PLUGIN}.zip"
 )
+SPARK_RUNTIME = "iceberg-spark-runtime-3.5_2.12-1.10.1.jar"
+SPARK_RUNTIME_URL = (
+    "https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/"
+    f"1.10.1/{SPARK_RUNTIME}"
+)
 BROKERS = "127.0.0.1:9092"
 TOPIC = "cdc.public.payments"
 POSTGRES = "host=127.0.0.1 port=5433 user=bench password=bench dbname=bench"
@@ -107,6 +112,9 @@ def start_stack():
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(plugins)
         archive.unlink()
+    if not (plugins / SPARK_RUNTIME).is_file():
+        log("downloading the Iceberg Spark runtime")
+        urllib.request.urlretrieve(SPARK_RUNTIME_URL, plugins / SPARK_RUNTIME)
     compose("down", "--volumes", "--remove-orphans")
     for name in ("iceberg", "icepack"):
         shutil.rmtree(WORK / name, ignore_errors=True)
@@ -387,15 +395,40 @@ def iceberg_rows(name):
         f"SELECT {COLUMNS} FROM {iceberg_relation(name)} ORDER BY shop_id, id").fetchall()
 
 
-def iceberg_layout(name):
+def iceberg_files(name):
+    """Returns (kind, local path) for every live file of the current snapshot."""
     files = duckdb.sql(
         f"SELECT manifest_content, file_path FROM iceberg_metadata('{iceberg_path(name)}', "
         "allow_moved_paths = true) WHERE status <> 'DELETED'").fetchall()
-    size = lambda path: (iceberg_path(name) / path.split(f"/{name}/", 1)[1]).stat().st_size
+    return [(kind, iceberg_path(name) / path.split(f"/{name}/", 1)[1]) for kind, path in files]
+
+
+def iceberg_layout(name):
+    files = iceberg_files(name)
     return {
         "data_files": sum(kind == "DATA" for kind, _ in files),
         "delete_files": sum(kind == "DELETE" for kind, _ in files),
-        "table_bytes": sum(size(path) for _, path in files),
+        "table_bytes": sum(path.stat().st_size for _, path in files),
+    }
+
+
+def iceberg_data_relation(name):
+    """The table's data files read as plain Parquet, without applying delete files."""
+    paths = sorted(str(path) for kind, path in iceberg_files(name) if kind == "DATA")
+    return f"read_parquet({paths!r})"
+
+
+def iceberg_compact(name):
+    """Rewrites every data file of the table with its deletes applied, using Spark."""
+    before = len(iceberg_snapshots(name))
+    compose("up", "--detach", "--force-recreate", "--wait", "compact")
+    result = json.loads(compose("exec", "-T", "compact", "python3", "/opt/compact.py",
+                                f"bench.{name}").strip().splitlines()[-1])
+    compose("rm", "--stop", "--force", "compact")
+    return {
+        **result,
+        "snapshot_summaries": [s["summary"] for s in iceberg_snapshots(name)[before:]],
+        **iceberg_layout(name),
     }
 
 
@@ -466,15 +499,19 @@ def iceberg_crash(name, expected, written, commit_ms, kills, clean_seconds, seed
 # --- scans -------------------------------------------------------------------
 
 
-def scans(relations, shop, runs=3):
-    queries = {
+def queries(shop):
+    return {
         "full_aggregate": "SELECT count(*), sum(amount) FROM {t}",
         "one_shop": f"SELECT count(*), sum(amount) FROM {{t}} WHERE shop_id = {shop}",
         "one_day_by_status": f"SELECT status, count(*), sum(amount) FROM {{t}} "
                              f"WHERE day = {FIRST_DAY + 3} GROUP BY status ORDER BY status",
     }
+
+
+def scans(relations, shop, runs=3, same_answer=True):
+    """Median DuckDB time per query and relation, in milliseconds."""
     result = {}
-    for query, sql in queries.items():
+    for query, sql in queries(shop).items():
         answers = {}
         for engine, relation in relations.items():
             timings = []
@@ -485,7 +522,8 @@ def scans(relations, shop, runs=3):
                     answers[engine] = con.execute(sql.format(t=relation)).fetchall()
                     timings.append(time.perf_counter() - started)
             result.setdefault(query, {})[engine] = statistics.median(timings) * 1000
-        assert len({repr(a) for a in answers.values()}) == 1, (query, answers)
+        if same_answer:
+            assert len({repr(a) for a in answers.values()}) == 1, (query, answers)
     return result
 
 
@@ -549,8 +587,25 @@ def main():
     sink_rows = iceberg_rows(name)
 
     log("scanning both tables with DuckDB")
-    scan = scans({"icepack": table.relation(), "iceberg": iceberg_relation(name)},
-                 shop=args.shops // 2)
+    shop = args.shops // 2
+    scan = scans({"icepack": table.relation(), "iceberg": iceberg_relation(name)}, shop)
+    # Timing only: without the delete files these answers include stale rows.
+    raw = scans({"iceberg": iceberg_data_relation(name)}, shop, same_answer=False)
+
+    log("compacting the Iceberg table with Spark")
+    compaction = iceberg_compact(name)
+    log(f"  {compaction['seconds']:.1f}s, {compaction['data_files']} data files, "
+        f"{compaction['delete_files']} delete files")
+    compacted_rows = iceberg_rows(name)
+    scan_compacted = scans({"icepack": table.relation(), "iceberg": iceberg_relation(name)}, shop)
+    raw_compacted = scans({"iceberg": iceberg_data_relation(name)}, shop)
+    breakdown = {query: {
+        "iceberg_scan": scan[query]["iceberg"],
+        "data_files_without_deletes": raw[query]["iceberg"],
+        "compacted_iceberg_scan": scan_compacted[query]["iceberg"],
+        "compacted_data_files": raw_compacted[query]["iceberg"],
+        "icepack": scan_compacted[query]["icepack"],
+    } for query in scan}
 
     log("icepack: kill -9 during ingest")
     crashed, crash = icepack_crash(args.binary, events, args.changes, args.commit_ms,
@@ -573,6 +628,7 @@ def main():
                 ["git", "describe", "--always", "--dirty"], cwd=REPO, text=True).strip(),
             "postgres": "16", "kafka": "3.9.2", "debezium": "3.7.1.Final",
             "iceberg_sink": "iceberg-kafka-connect 0.6.19 (Iceberg 1.5.2) on Kafka Connect 3.7, Java 21",
+            "iceberg_compaction": "Spark 3.5.8 rewrite_data_files, Iceberg 1.10.1, Java 17",
             "duckdb": duckdb.__version__,
         },
         "workload": {
@@ -584,11 +640,15 @@ def main():
         },
         "ingest": {"icepack": icepack, "iceberg": iceberg},
         "scan_ms": scan,
+        "compaction": {key: value for key, value in compaction.items()},
+        "scan_ms_compacted": scan_compacted,
+        "scan_ms_breakdown": breakdown,
         "correctness": {
             "postgres_digest": digest(expected),
             "icepack_digest": digest(icepack_rows), "iceberg_digest": digest(sink_rows),
             "icepack_matches_postgres": icepack_rows == expected,
             "iceberg_matches_postgres": sink_rows == expected,
+            "compacted_iceberg_matches_postgres": compacted_rows == expected,
         },
         "crash": {"icepack": crash, "iceberg": sink_crash},
     }
@@ -598,6 +658,7 @@ def main():
     if not args.keep:
         compose("down", "--volumes")
     ok = (results["correctness"]["icepack_matches_postgres"] and crash["matches_clean_replay"]
+          and results["correctness"]["compacted_iceberg_matches_postgres"]
           and all(k["matches_replay_prefix"] for k in crash["kills"]))
     raise SystemExit(0 if ok else "icepack correctness check failed")
 
