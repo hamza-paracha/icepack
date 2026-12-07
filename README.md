@@ -110,21 +110,55 @@ from one Postgres table (550,000 inserts, 370,000 updates, 80,000 deletes,
 605 MB of JSON). Each one catches up from offset zero with a five-second
 commit interval. Both tables are then compared with Postgres row for row.
 
-![Throughput, memory, CPU, file count, scan times and crash-test results for icepack and the Iceberg sink.](bench/results/summary.png)
+![Throughput, memory, CPU, file count, scan times before and after compacting the Iceberg table, compaction cost and crash-test results.](bench/results/summary.png)
 
-| Median of three runs | icepack | Debezium + Iceberg sink |
-| --- | ---: | ---: |
-| Catch-up time (s) | 34.2 [34.0–35.5] | 37.7 [31.0–40.0] |
-| Changes per second | 29,208 | 26,549 |
-| CPU time (core-seconds) | 30.3 | 40.0 |
-| Peak resident memory (MB) | 827 | 1,968 (1,046 idle) |
-| Commits | 20 | 5 |
-| Data files / delete files | 56 / 0 | 280 / 504 |
-| Table bytes on disk | 11,876,654 | 19,154,860 |
-| DuckDB full-table aggregate | 5.3 ms | 290.6 s |
-| DuckDB one shop | 8.6 ms | 27.6 s |
-| DuckDB one day by status | 5.3 ms | 45.5 s |
-| Final rows equal to Postgres | 470,000 of 470,000 | 470,000 of 470,000 |
+| Median of three runs | icepack | Debezium + Iceberg sink | Same table after compaction |
+| --- | ---: | ---: | ---: |
+| Catch-up time (s) | 38.0 [35.8–39.9] | 39.5 [31.1–46.4] | |
+| Changes per second | 26,322 | 25,306 | |
+| CPU time (core-seconds) | 34.4 | 43.5 | |
+| Peak resident memory (MB) | 831 | 1,942 (502 idle) | |
+| Commits | 20 | 5 | |
+| Data files / delete files | 56 / 0 | 280 / 504 | 56 / 0 |
+| Table bytes on disk | 11,929,139 | 19,158,115 | 9,135,797 |
+| DuckDB full-table aggregate | 10.2 ms | 309.9 s | 8.9 ms |
+| DuckDB one shop | 4.9 ms | 26.8 s | 5.0 ms |
+| DuckDB one day by status | 5.3 ms | 46.6 s | 5.7 ms |
+| Final rows equal to Postgres | 470,000 of 470,000 | 470,000 of 470,000 | 470,000 of 470,000 |
+
+**Compaction.** After the clean runs, [`bench/compact.py`](bench/compact.py)
+compacts the sink's table once with Spark 3.5.8 and Iceberg 1.10.1 (Java 17,
+`local[*]` on the same VM): `rewrite_data_files` with `rewrite-all` rewrites
+every data file with its deletes applied, then `rewrite_position_delete_files`
+drops the position delete files that still pointed at the old files. The
+table was idle while it ran.
+
+| One compaction of the sink's table | |
+| --- | ---: |
+| Wall time, including Spark startup (s) | 17.7 |
+| Time inside the two procedures (s) | 13.9 |
+| CPU time (core-seconds) | 49.7 |
+| Peak resident memory (MB) | 1,372 |
+| Data files rewritten / written | 280 / 56 |
+| Delete files removed | 504 |
+| Bytes read (data + position deletes) | 17,625,317 |
+| Bytes written | 9,135,797 |
+
+**Where the scan gap goes.** To separate file count from delete merging,
+DuckDB also read each table's data files as plain Parquet with no delete
+files applied. That answer is wrong for the uncompacted table, since it
+still holds the old row versions, so it only measures the cost of opening
+the files.
+
+| DuckDB scan | Iceberg as written (280 data + 504 delete files) | Its 280 data files, no deletes | Compacted (56 data files) | Its 56 data files as Parquet | icepack (56 files) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full-table aggregate | 309.9 s | 19.4 ms | 8.9 ms | 5.1 ms | 10.2 ms |
+| One shop | 26.8 s | 16.7 ms | 5.0 ms | 4.6 ms | 4.9 ms |
+| One day by status | 46.6 s | 9.3 ms | 5.7 ms | 3.2 ms | 5.3 ms |
+
+Reading 280 files instead of 56 costs 6 to 14 ms. Applying the 504 delete
+files costs the other 27 to 310 seconds, so almost the whole gap is delete
+merging. Once compacted, the Iceberg table scans as fast as icepack's.
 
 **Crash test.** The driver replays the topic itself, so it knows the exact
 table after every offset. It killed icepack with `SIGKILL` eight times
@@ -138,17 +172,21 @@ Read these numbers with care:
 
 - **Ingest speed is close to a tie.** icepack rewrites the affected files on
   every commit, so it slows down as the table grows: 46,264 changes/s at
-  300,000 changes, 29,208 at 1,000,000. The sink appends and defers the work.
-- **The scan gap is that deferred work.** The sink writes a delete file for
-  every update and delete and leaves the merge to the reader. I measured the
-  table as the sink left it, with no compaction job, using DuckDB 1.5.6. A
-  compacted Iceberg table would be far faster; I did not measure that.
+  300,000 changes, 26,322 at 1,000,000. The sink appends and defers the work.
+- **The scan gap is that deferred work, not Rust vs Java.** The sink writes
+  a delete file for every update and delete and leaves the merge to the
+  reader. As the sink left it, DuckDB 1.5.6 took 27 to 310 seconds per query;
+  after one Spark compaction (17.7 s, 49.7 core-seconds) the same queries took
+  5 to 9 ms, level with icepack. icepack pays that cost on every commit
+  instead. I compacted once, after ingest, at this size; I did not measure
+  compaction running alongside ingest or on a table larger than RAM.
 - **Memory** compares one icepack process with a whole Connect worker JVM,
-  which idles at about 1 GB.
+  which idled at 502 MB in this run.
 - **Scope.** One 4-vCPU, 16 GB VM, one partition, local disk, warm page
   cache. icepack's Debezium input only knows this table's schema; the sink is
   general. Postgres 16, Kafka 3.9.2, Debezium 3.7.1, iceberg-kafka-connect
-  0.6.19 (Iceberg 1.5.2), Java 21.
+  0.6.19 (Iceberg 1.5.2), Java 21; compaction with Spark 3.5.8 and Iceberg
+  1.10.1 on Java 17.
 
 To reproduce it (Docker Compose, Python 3.10+, about 40 minutes, mostly the
 Iceberg scans):
