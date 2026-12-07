@@ -18,18 +18,30 @@ pub fn configure(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS checkpoints (stream TEXT PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS state (
             shop INTEGER, id INTEGER, f INTEGER, p INTEGER, i INTEGER,
-            bucket INTEGER, day INTEGER, dead INTEGER, payload TEXT,
+            bucket INTEGER, day INTEGER, dead INTEGER,
             PRIMARY KEY(shop,id)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS by_partition ON state(bucket,day,shop,id) WHERE dead=0;
-        CREATE TEMP TABLE incoming AS SELECT * FROM state WHERE 0;
+        CREATE TEMP TABLE incoming (
+            shop INTEGER, id INTEGER, f INTEGER, p INTEGER, i INTEGER,
+            bucket INTEGER, day INTEGER, dead INTEGER, payload TEXT);
         CREATE UNIQUE INDEX temp.incoming_key ON incoming(shop,id);
-        CREATE TEMP TABLE winners AS SELECT * FROM state WHERE 0;
+        CREATE TEMP TABLE winners AS SELECT * FROM incoming WHERE 0;
         CREATE UNIQUE INDEX temp.winner_key ON winners(shop,id);
         CREATE INDEX temp.winner_route ON winners(bucket,day,shop,id);
         CREATE TEMP VIEW delta AS
             SELECT n.* FROM incoming n LEFT JOIN state s USING(shop,id)
             WHERE s.shop IS NULL OR (n.f,n.p,n.i) > (s.f,s.p,s.i);
     ")?;
+    // Catalogs written before copy-on-write merges read the old Parquet files
+    // kept a JSON copy of every live row. Nothing reads it any more.
+    let legacy: bool = db.query_row(
+        "SELECT COUNT(*)>0 FROM pragma_table_info('state') WHERE name='payload'",
+        [],
+        |r| r.get(0),
+    )?;
+    if legacy {
+        db.execute_batch("ALTER TABLE state DROP COLUMN payload")?;
+    }
     // A new database only switches to WAL with its first write. If that write
     // fails and SQLite retries the schema, the file stays in rollback-journal
     // mode while the pragma above still answered "wal". Switch again now that
@@ -121,7 +133,7 @@ pub fn checkpoint(db: &Connection, stream: &str) -> Result<i64> {
 pub fn apply(db: &Connection, stream: &str, offset: i64) -> Result<()> {
     ensure!(offset >= checkpoint(db, stream)?, "checkpoint regression");
     // Materialize winners first: delta reads the same table we are updating.
-    db.execute_batch("INSERT OR REPLACE INTO state SELECT * FROM winners; DELETE FROM incoming;")?;
+    db.execute_batch("INSERT OR REPLACE INTO state SELECT shop,id,f,p,i,bucket,day,dead FROM winners; DELETE FROM incoming;")?;
     db.execute("INSERT INTO checkpoints VALUES(?,?) ON CONFLICT(stream) DO UPDATE SET offset=excluded.offset", params![stream,offset])?;
     Ok(())
 }

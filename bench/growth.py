@@ -19,6 +19,7 @@ import json
 import os
 import platform
 import random
+import socket
 import sqlite3
 import subprocess
 import time
@@ -316,12 +317,85 @@ def compact(name, memory_mb):
     return {"oom": False, **result, **stats, **iceberg_layout(name)}
 
 
-def compact_with_retry(name, memory_mb):
+SAIL_PORT = 50071
+
+
+def sail_expire(name):
+    """Deletes the data and delete files the current snapshot no longer references.
+    The pysail release has no expire_snapshots procedure; icepack's expire does the
+    same file cleanup."""
+    live = {path for _, path in iceberg_files(name)}
+    removed = 0
+    for path in (iceberg_path(name) / "data").rglob("*"):
+        if path.is_file() and path not in live:
+            removed += path.stat().st_size
+            path.unlink()
+    return removed
+
+
+def compact_sail(name, memory_mb):
+    """Compacts the sink table with a Sail server under `memory_mb`, then deletes the
+    files only older snapshots reference. A run the kernel kills for memory is returned
+    with `"oom": true`."""
+    from pyspark.sql import SparkSession
+
+    # The sink records data files under the container path /warehouse.
+    sudo("ln", "-sfn", WORK / "iceberg", "/warehouse")
+    group = CGROUP / "sail-compact"
+    if group.exists():
+        sudo("rmdir", group)
+    sudo("mkdir", group)
+    memory = memory_mb << 20
+    sudo("sh", "-c", f"echo {memory} > {group}/memory.max && echo 0 > {group}/memory.swap.max")
+    drop_caches()
+    started = time.monotonic()
+    server = subprocess.Popen(
+        ["sudo", "-n", "sh", "-c",
+         f'echo $$ > {group}/cgroup.procs && exec setpriv --reuid={os.getuid()} '
+         f'--regid={os.getgid()} --init-groups "$@"', "sail",
+         str(BENCH / "work" / "venv" / "bin" / "sail"), "spark", "server",
+         "--port", str(SAIL_PORT)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    result, error = None, None
+    try:
+        wait_for("the Sail server", lambda: socket.create_connection(
+            ("127.0.0.1", SAIL_PORT), timeout=1).close() or True)
+        spark = SparkSession.builder.remote(f"sc://127.0.0.1:{SAIL_PORT}").getOrCreate()
+        spark.sql(f"CREATE TABLE {name} USING iceberg LOCATION '/warehouse/bench/{name}'")
+        # pysail does not implement remove-dangling-deletes or
+        # rewrite_position_delete_files yet.
+        procedure = time.monotonic()
+        data = spark.sql(f"""CALL system.rewrite_data_files(
+            table => '{name}', options => map('rewrite-all', 'true'))""").collect()[0]
+        result = {"procedure_seconds": time.monotonic() - procedure,
+                  "rewrite_data_files": data.asDict()}
+        spark.stop()
+    except Exception as e:  # the server died or the procedure failed
+        error = e
+    finally:
+        # The server runs as this user; "[s]" keeps pkill from matching itself.
+        subprocess.run(["pkill", "-f", f"bin/[s]ail spark server --port {SAIL_PORT}"])
+        server.wait()
+    seconds = time.monotonic() - started
+    stats = {"memory_bytes": memory, **cgroup_stats(group)}
+    sudo("rmdir", group)
+    if result is None:
+        if not stats["oom_kills"]:
+            raise SystemExit(f"Sail compaction failed: {stats}\n{error}")
+        log(f"Sail compaction killed for memory after {seconds:.0f} s")
+        return {"oom": True, "seconds_until_killed": seconds, **stats}
+    expire = time.monotonic()
+    result.update(expired_bytes=sail_expire(name), expire_seconds=time.monotonic() - expire)
+    return {"oom": False, **result, "seconds": seconds, **stats, **iceberg_layout(name)}
+
+
+def compact_with_retry(name, memory_mb, engine="spark"):
     """Compacts under the cap and, if that runs out of memory, again under twice the cap."""
-    attempts = [compact(name, memory_mb)]
+    run_once = compact_sail if engine == "sail" else compact
+    attempts = [run_once(name, memory_mb)]
     if attempts[0]["oom"]:
         log(f"retrying the compaction under {memory_mb * 2} MiB")
-        attempts.append(compact(name, memory_mb * 2))
+        attempts.append(run_once(name, memory_mb * 2))
     return attempts
 
 
@@ -355,6 +429,8 @@ def main():
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--commit-ms", type=int, default=5000)
     parser.add_argument("--commit-every", type=int, default=50_000)
+    parser.add_argument("--compactor", choices=("spark", "sail"), default="spark",
+                        help="engine that compacts the Iceberg sink table")
     parser.add_argument("--out", type=Path, default=BENCH / "results" / "growth.json")
     parser.add_argument("--resume", action="store_true",
                         help="continue an interrupted run on the running stack, keeping the "
@@ -410,7 +486,7 @@ def main():
             stage["sink_growth"] = sink_catch_up(TABLE, grow, sink_written == 0, args.commit_ms)
             sink_written += grow
         log("compacting the grown Iceberg table")
-        stage["growth_compaction"] = compact_with_retry(TABLE, args.memory_mb)
+        stage["growth_compaction"] = compact_with_retry(TABLE, args.memory_mb, args.compactor)
 
         stage["icepack_before"] = table.layout()
         stage["iceberg_before"] = iceberg_layout(TABLE)
@@ -429,7 +505,7 @@ def main():
         sink_written += written
         stage["iceberg_after_sink"] = iceberg_layout(TABLE)
         log("compacting the Iceberg table")
-        stage["compaction"] = compact_with_retry(TABLE, args.memory_mb)
+        stage["compaction"] = compact_with_retry(TABLE, args.memory_mb, args.compactor)
 
         log("checking both tables against Postgres")
         expected = postgres_aggregate()

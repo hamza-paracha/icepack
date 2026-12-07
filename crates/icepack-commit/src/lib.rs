@@ -13,12 +13,13 @@ mod rewrite;
 pub use model::{Manifest, ManifestRef, Mode, Snapshot, Spec};
 use model::{load, object_path};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use arrow_array::RecordBatch;
-use icepack_compact::Layout;
-use icepack_state::Decision;
+use icepack_compact::{DataFile, Layout};
+use icepack_state::{Decision, Partition};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
 };
@@ -26,6 +27,7 @@ use std::{
 pub struct Warehouse {
     root: PathBuf,
     db: Connection,
+    merge: duckdb::Connection,
     _lease: File,
     spec: Spec,
     stream: String,
@@ -44,6 +46,20 @@ fn lock_file(path: &Path) -> Result<File> {
         .read(true)
         .write(true)
         .open(path)?)
+}
+
+/// Memory DuckDB may use for copy-on-write merges before it spills to disk.
+const MERGE_MEMORY: &str = "256MB";
+
+fn open_merge(root: &Path) -> Result<duckdb::Connection> {
+    let merge = duckdb::Connection::open_in_memory()?;
+    let spill = root.join("merge.tmp");
+    let spill = spill.to_str().context("non-UTF-8 warehouse path")?;
+    merge.execute_batch(&format!(
+        "SET memory_limit='{MERGE_MEMORY}'; SET temp_directory='{}'; SET preserve_insertion_order=false;",
+        spill.replace('\'', "''")
+    ))?;
+    Ok(merge)
 }
 
 impl Warehouse {
@@ -75,9 +91,11 @@ impl Warehouse {
         File::open(root)?.sync_all()?;
         drop(bootstrap);
         let last = index::checkpoint(&db, stream)?;
+        let merge = open_merge(root)?;
         Ok(Self {
             root: root.into(),
             db,
+            merge,
             _lease: guard,
             spec,
             stream: stream.into(),
@@ -161,18 +179,31 @@ impl Warehouse {
                 load(&self.root, &old.manifest_list)?
             };
             let routes = index::affected(&read)?;
+            let mut old: BTreeMap<Partition, Vec<DataFile>> = BTreeMap::new();
             if self.spec.mode == Mode::CopyOnWrite {
+                for m in refs
+                    .iter()
+                    .filter(|m| routes.binary_search(&m.partition).is_ok())
+                {
+                    let manifest: Manifest = load(&self.root, &m.path)?;
+                    old.entry(m.partition).or_default().extend(manifest.files);
+                }
                 refs.retain(|m| routes.binary_search(&m.partition).is_err());
+                if !old.is_empty() {
+                    rewrite::load_changed(&read, &self.merge)?;
+                }
             }
             let sink = rewrite::Rewrite {
                 db: &read,
+                merge: &self.merge,
                 root: &self.root,
                 object: &object,
                 schema,
                 layout,
             };
             for route in routes {
-                let files = sink.partition(route, self.spec.mode)?;
+                let previous = old.get(&route).map_or(&[][..], Vec::as_slice);
+                let files = sink.partition(route, self.spec.mode, previous)?;
                 if files.is_empty() {
                     continue;
                 }

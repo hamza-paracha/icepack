@@ -167,3 +167,106 @@ fn abrupt_exit_leaves_the_last_snapshot_and_cursor_intact() {
         );
     }
 }
+
+fn payment(id: i64, pos: i64, op: Op, day: i32, version: u8) -> icepack_state::Event {
+    icepack_state::Event {
+        shop_id: id % 3,
+        id,
+        seq: icepack_state::Seq {
+            file: 0,
+            pos,
+            index: 0,
+        },
+        op,
+        day,
+        version,
+        amount: id * 7,
+        status: "paid".into(),
+        currency: "USD".into(),
+        note: (version == 2).then(|| format!("note {id}")),
+    }
+}
+
+fn commit_events(w: &mut Warehouse, offset: i64, version: u8, events: &[icepack_state::Event]) {
+    let mut c = Columns::new(version, events.len()).unwrap();
+    for e in events {
+        c.push(e).unwrap();
+    }
+    w.stage(c.finish().unwrap(), offset).unwrap();
+    w.commit(Default::default()).unwrap();
+}
+
+#[test]
+fn copy_on_write_keeps_unchanged_rows_across_schema_versions_and_partition_moves() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = Warehouse::open(
+        d.path(),
+        Spec {
+            mode: Mode::CopyOnWrite,
+            buckets: NonZeroU16::new(4).unwrap(),
+        },
+        "s",
+    )
+    .unwrap();
+    let mut expected = std::collections::BTreeMap::new();
+    let first: Vec<_> = (0..300)
+        .map(|id| payment(id, id, Op::Insert, (id % 3) as i32, 1))
+        .collect();
+    commit_events(&mut w, 0, 1, &first);
+    for e in &first {
+        expected.insert((e.shop_id, e.id), e.clone());
+    }
+    // Updates that move rows to another day, deletes, and inserts, written
+    // with the wider schema while the old files still use the narrow one.
+    let mut second: Vec<_> = (0..60)
+        .map(|id| payment(id, 1000 + id, Op::Update, 5, 2))
+        .collect();
+    second.extend((60..80).map(|id| payment(id, 1000 + id, Op::Delete, (id % 3) as i32, 2)));
+    second.extend((300..320).map(|id| payment(id, 1000 + id, Op::Insert, 1, 2)));
+    commit_events(&mut w, 1, 2, &second);
+    for e in &second {
+        if e.op == Op::Delete {
+            expected.remove(&(e.shop_id, e.id));
+        } else {
+            expected.insert((e.shop_id, e.id), e.clone());
+        }
+    }
+    let cat = Catalog::open(d.path()).unwrap();
+    let latest = cat.snapshot(None).unwrap().unwrap();
+    let mut found = std::collections::BTreeMap::new();
+    for shop in 0..3 {
+        for e in cat.scan(&latest, shop).unwrap().1 {
+            found.insert((e.shop_id, e.id), e);
+        }
+    }
+    assert_eq!(found, expected);
+    cat.verify(&latest).unwrap();
+}
+
+#[test]
+fn catalog_with_row_payloads_is_upgraded_on_open() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = writer(d.path(), "s");
+    stage(&mut w, 0, 1, Op::Insert);
+    w.commit(Default::default()).unwrap();
+    drop(w);
+    let db = rusqlite::Connection::open(d.path().join("catalog.sqlite")).unwrap();
+    db.execute_batch("ALTER TABLE state ADD COLUMN payload TEXT")
+        .unwrap();
+    drop(db);
+    let mut w = writer(d.path(), "s");
+    stage(&mut w, 1, 2, Op::Update);
+    w.commit(Default::default()).unwrap();
+    let db = rusqlite::Connection::open(d.path().join("catalog.sqlite")).unwrap();
+    let columns: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('state') WHERE name='payload'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 0);
+    let cat = Catalog::open(d.path()).unwrap();
+    let latest = cat.snapshot(None).unwrap().unwrap();
+    assert_eq!(cat.scan(&latest, 0).unwrap().1[0].seq.pos, 2);
+}
