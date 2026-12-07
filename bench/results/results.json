@@ -1,0 +1,170 @@
+{
+  "environment": {
+    "cpu": "Intel(R) Xeon(R) Processor",
+    "cores": 4,
+    "memory_gb": 16,
+    "kernel": "6.8.0-1060-aws",
+    "icepack": "bf11c5a",
+    "postgres": "16",
+    "kafka": "3.9.2",
+    "debezium": "3.7.1.Final",
+    "iceberg_sink": "iceberg-kafka-connect 0.6.19 (Iceberg 1.5.2) on Kafka Connect 3.7, Java 21",
+    "duckdb": "1.5.6"
+  },
+  "workload": {
+    "changes": 1000000,
+    "inserts": 550000,
+    "updates": 370000,
+    "deletes": 80000,
+    "live_rows": 470000,
+    "shops": 64,
+    "days": 7,
+    "topic_bytes": 605250667,
+    "seed": 17,
+    "commit_interval_ms": 5000,
+    "buckets": 8,
+    "postgres_load_seconds": 13.03
+  },
+  "ingest": {
+    "icepack": {
+      "seconds": 34.237278850000166,
+      "changes_per_second": 29207.928713645277,
+      "cpu_seconds": 30.257348,
+      "peak_rss_bytes": 827043840,
+      "commits": 20,
+      "data_files": 56,
+      "delete_files": 0,
+      "table_bytes": 11876654,
+      "all_seconds": [
+        34.039,
+        35.54,
+        34.237
+      ]
+    },
+    "iceberg": {
+      "seconds": 37.666261196136475,
+      "changes_per_second": 26548.95835805898,
+      "cpu_seconds": 39.959467000000004,
+      "peak_rss_bytes": 1967767552,
+      "idle_worker_bytes": 1045671936,
+      "commits": 5,
+      "data_files": 280,
+      "delete_files": 504,
+      "table_bytes": 19154860,
+      "all_seconds": [
+        30.965,
+        40.019,
+        37.666
+      ]
+    }
+  },
+  "scan_ms": {
+    "full_aggregate": {
+      "icepack": 5.282802999772684,
+      "iceberg": 290636.56880100054
+    },
+    "one_shop": {
+      "icepack": 8.582592000493605,
+      "iceberg": 27593.865128999823
+    },
+    "one_day_by_status": {
+      "icepack": 5.309914000463323,
+      "iceberg": 45485.189060000266
+    }
+  },
+  "correctness": {
+    "postgres_digest": "7ef7461deea2d153",
+    "icepack_digest": "7ef7461deea2d153",
+    "iceberg_digest": "7ef7461deea2d153",
+    "icepack_matches_postgres": true,
+    "iceberg_matches_postgres": true
+  },
+  "crash": {
+    "icepack": {
+      "kills": [
+        {
+          "kill_after_seconds": 14.747,
+          "killed_while_running": true,
+          "committed_offset": 549999,
+          "orphaned_generations": 0,
+          "matches_replay_prefix": true
+        },
+        {
+          "kill_after_seconds": 9.598,
+          "killed_while_running": true,
+          "committed_offset": 749999,
+          "orphaned_generations": 1,
+          "matches_replay_prefix": true
+        },
+        {
+          "kill_after_seconds": 6.389,
+          "killed_while_running": true,
+          "committed_offset": 849999,
+          "orphaned_generations": 2,
+          "matches_replay_prefix": true
+        },
+        {
+          "kill_after_seconds": 2.006,
+          "killed_while_running": true,
+          "committed_offset": 849999,
+          "orphaned_generations": 3,
+          "matches_replay_prefix": true
+        },
+        {
+          "kill_after_seconds": 3.474,
+          "killed_while_running": true,
+          "committed_offset": 899999,
+          "orphaned_generations": 3,
+          "matches_replay_prefix": true
+        },
+        {
+          "kill_after_seconds": 2.389,
+          "killed_while_running": true,
+          "committed_offset": 899999,
+          "orphaned_generations": 4,
+          "matches_replay_prefix": true
+        },
+        {
+          "kill_after_seconds": 2.301,
+          "killed_while_running": true,
+          "committed_offset": 899999,
+          "orphaned_generations": 5,
+          "matches_replay_prefix": true
+        },
+        {
+          "kill_after_seconds": 1.169,
+          "killed_while_running": true,
+          "committed_offset": 899999,
+          "orphaned_generations": 6,
+          "matches_replay_prefix": true
+        }
+      ],
+      "skipped_replay_after_restart": 0,
+      "final_offset": 999999,
+      "matches_clean_replay": true,
+      "matches_postgres": true,
+      "rows": 470000
+    },
+    "iceberg": {
+      "kills": [
+        {
+          "kill_after_seconds": 24.831,
+          "snapshots_at_kill": 3
+        },
+        {
+          "kill_after_seconds": 30.193,
+          "snapshots_at_kill": 3
+        },
+        {
+          "kill_after_seconds": 33.089,
+          "snapshots_at_kill": 3
+        }
+      ],
+      "rows": 470000,
+      "matches_postgres": true,
+      "rows_not_in_postgres": 0,
+      "postgres_rows_missing": 0,
+      "duplicate_keys": 0
+    }
+  }
+}
