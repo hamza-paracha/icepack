@@ -22,6 +22,7 @@ import random
 import socket
 import sqlite3
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -317,7 +318,10 @@ def compact(name, memory_mb):
     return {"oom": False, **result, **stats, **iceberg_layout(name)}
 
 
-SAIL_PORT = 50071
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 def sail_expire(name):
@@ -347,33 +351,54 @@ def compact_sail(name, memory_mb):
     sudo("mkdir", group)
     memory = memory_mb << 20
     sudo("sh", "-c", f"echo {memory} > {group}/memory.max && echo 0 > {group}/memory.swap.max")
+    # A fresh port per attempt, so a client abandoned by a killed attempt cannot reach
+    # the next server.
+    port = free_port()
+    spill = WORK / "sail.tmp"
+    spill.mkdir(exist_ok=True)
     drop_caches()
     started = time.monotonic()
     server = subprocess.Popen(
         ["sudo", "-n", "sh", "-c",
          f'echo $$ > {group}/cgroup.procs && exec setpriv --reuid={os.getuid()} '
-         f'--regid={os.getgid()} --init-groups "$@"', "sail",
+         f'--regid={os.getgid()} --init-groups "$@"', "sail", "env",
+         # Like the JVM heaps, Sail's query memory gets 640 MiB per GiB of the cap,
+         # and spills past it.
+         "SAIL_RUNTIME__MEMORY_POOL__TYPE=fair",
+         f"SAIL_RUNTIME__MEMORY_POOL__FAIR__MAX_SIZE={memory * 5 // 8}",
+         f"SAIL_RUNTIME__TEMPORARY_FILES__PATHS=[\"{spill}\"]",
          str(BENCH / "work" / "venv" / "bin" / "sail"), "spark", "server",
-         "--port", str(SAIL_PORT)],
+         "--port", str(port)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    result, error = None, None
+    outcome = {}
+
+    def work():
+        try:
+            spark = SparkSession.builder.remote(f"sc://127.0.0.1:{port}").create()
+            spark.sql(f"CREATE TABLE {name} USING iceberg LOCATION '/warehouse/bench/{name}'")
+            # pysail's rewrite_data_files refuses tables with delete files, so the table
+            # is rewritten whole with the deletes applied, which is what rewrite-all does.
+            procedure = time.monotonic()
+            spark.sql(f"INSERT OVERWRITE {name} SELECT * FROM {name}").collect()
+            outcome["result"] = {"procedure_seconds": time.monotonic() - procedure}
+            spark.stop()
+        except Exception as e:  # the procedure failed
+            outcome["error"] = e
+
     try:
         wait_for("the Sail server", lambda: socket.create_connection(
-            ("127.0.0.1", SAIL_PORT), timeout=1).close() or True)
-        spark = SparkSession.builder.remote(f"sc://127.0.0.1:{SAIL_PORT}").getOrCreate()
-        spark.sql(f"CREATE TABLE {name} USING iceberg LOCATION '/warehouse/bench/{name}'")
-        # pysail's rewrite_data_files refuses tables with delete files, so the table
-        # is rewritten whole with the deletes applied, which is what rewrite-all does.
-        procedure = time.monotonic()
-        spark.sql(f"INSERT OVERWRITE {name} SELECT * FROM {name}").collect()
-        result = {"procedure_seconds": time.monotonic() - procedure}
-        spark.stop()
-    except Exception as e:  # the server died or the procedure failed
-        error = e
+            ("127.0.0.1", port), timeout=1).close() or True)
+        # The Spark Connect client keeps retrying a server the kernel killed, so the
+        # work runs in a thread that is abandoned once the server exits.
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        while worker.is_alive() and server.poll() is None:
+            worker.join(1)
     finally:
         # The server runs as this user; "[s]" keeps pkill from matching itself.
-        subprocess.run(["pkill", "-f", f"bin/[s]ail spark server --port {SAIL_PORT}"])
+        subprocess.run(["pkill", "-f", f"bin/[s]ail spark server --port {port}"])
         server.wait()
+    result, error = outcome.get("result"), outcome.get("error", "the Sail server exited")
     seconds = time.monotonic() - started
     stats = {"memory_bytes": memory, **cgroup_stats(group)}
     sudo("rmdir", group)
@@ -388,12 +413,15 @@ def compact_sail(name, memory_mb):
 
 
 def compact_with_retry(name, memory_mb, engine="spark"):
-    """Compacts under the cap and, if that runs out of memory, again under twice the cap."""
+    """Spark gets one retry under twice the cap. Sail's INSERT OVERWRITE holds the
+    table in memory, so it keeps doubling the cap, up to eight times, until it fits."""
     run_once = compact_sail if engine == "sail" else compact
+    limit = memory_mb * (8 if engine == "sail" else 2)
     attempts = [run_once(name, memory_mb)]
-    if attempts[0]["oom"]:
-        log(f"retrying the compaction under {memory_mb * 2} MiB")
-        attempts.append(run_once(name, memory_mb * 2))
+    while attempts[-1]["oom"] and memory_mb < limit:
+        memory_mb *= 2
+        log(f"retrying the compaction under {memory_mb} MiB")
+        attempts.append(run_once(name, memory_mb))
     return attempts
 
 
