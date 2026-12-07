@@ -201,9 +201,11 @@ For finer timings, run `cargo bench --locked --bench pipeline`.
   affected partition, so a small change can rewrite many rows. A
   merge-on-read mode writes new rows and equality deletes instead, and
   readers must combine them.
-- **Iceberg compatibility.** The catalog is SQLite, not an Iceberg table. Any
-  Parquet reader can read the files a copy-on-write snapshot points at, as
-  the DuckDB demo does. Globbing the directory can pick up old files.
+- **A native Iceberg catalog.** The catalog is SQLite, not an Iceberg table.
+  `icepack iceberg` exports Iceberg v2 metadata over the same Parquet files,
+  so DuckDB and Amazon Athena can read either write mode and older snapshots;
+  see [docs/iceberg.md](docs/iceberg.md). The Athena steps are documented but
+  I have not run them against an AWS account.
 - **A total memory cap.** The ingestion budget bounds the Arrow input
   buffers, not the whole process.
 - **Ledger rules.** The demo checks that journal entries balance. The
@@ -218,6 +220,7 @@ For finer timings, run `cargo bench --locked --bench pipeline`.
 | [`icepack-memory`](crates/icepack-memory/) | Arrow batches and the input buffer budget |
 | [`icepack-compact`](crates/icepack-compact/) | Parquet writing, metadata, scan pruning |
 | [`icepack-commit`](crates/icepack-commit/) | SQLite key state, manifests, publication |
+| [`icepack-iceberg`](crates/icepack-iceberg/) | Iceberg v2 metadata export for DuckDB and Athena |
 | [`bench/`](bench/) | Debezium + Iceberg comparison and crash harness |
 
 ## Tests
@@ -237,6 +240,7 @@ The all-features build includes Kafka and needs a C toolchain and CMake.
 | Replaying identical input publishes nothing new | [Replay smoke test](scripts/check-replay.sh) |
 | A restarted Kafka reader resumes at the next offset | [Kafka smoke test](scripts/check-kafka.sh), with a real broker in CI |
 | Another engine reads the same answer | [DuckDB transaction check](scripts/check-transactions.py) |
+| An Iceberg reader sees the same rows as icepack, now and at an older snapshot | [DuckDB Iceberg check](scripts/check-iceberg.py), in both write modes |
 | A killed writer leaves a table equal to a clean replay | [`bench/run.py`](bench/run.py) |
 
 ## License

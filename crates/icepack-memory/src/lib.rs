@@ -31,7 +31,17 @@ pub fn schema(version: u8) -> SchemaRef {
     if version == 2 {
         fields.push(Field::new("note", Utf8, true));
     }
-    Arc::new(Schema::new(fields))
+    // Iceberg readers match Parquet columns to table columns by field id.
+    let fields = fields
+        .into_iter()
+        .zip(1..)
+        .map(|(field, id): (Field, u32)| {
+            field.with_metadata(std::collections::HashMap::from([(
+                "PARQUET:field_id".to_owned(),
+                id.to_string(),
+            )]))
+        });
+    Arc::new(Schema::new(fields.collect::<Vec<_>>()))
 }
 
 pub fn visit(batch: &RecordBatch, mut f: impl FnMut(Event) -> Result<()>) -> Result<()> {

@@ -86,6 +86,7 @@ async fn main() -> Result<()> {
             Ok(out.flush()?)
         }
         Command::Gc { apply } => print(json!({"applied":apply,"orphans":orphans(root,apply)?})),
+        Command::Iceberg { location } => print(icepack_iceberg::export(root, location.as_deref())?),
         Command::Bench {
             records,
             shops,

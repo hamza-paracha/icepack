@@ -68,6 +68,12 @@ pub enum Command {
         #[arg(long)]
         apply: bool,
     },
+    /// Write Apache Iceberg v2 metadata so DuckDB and Amazon Athena can query the table
+    Iceberg {
+        /// URI readers will see the warehouse at, such as s3://bucket/prefix
+        #[arg(long)]
+        location: Option<String>,
+    },
     /// Compare repeated writes and scans of three layouts on the same live records
     Bench {
         #[arg(long, default_value_t = 1000)]
