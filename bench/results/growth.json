@@ -1,0 +1,474 @@
+{
+  "settings": {
+    "stages": "2000000,4000000,8000000",
+    "window": 200000,
+    "memory_mb": 1024,
+    "note_bytes": 256,
+    "shops": 64,
+    "seed": 17,
+    "commit_ms": 5000,
+    "commit_every": 50000,
+    "resume": true,
+    "memory_bytes": 1073741824,
+    "sink_heap_mb": 640,
+    "spark_driver_mb": 640,
+    "buckets": 8,
+    "days": 7
+  },
+  "environment": {
+    "cpus": 4,
+    "kernel": "6.8.0-1060-aws",
+    "memory_bytes": 16770650112
+  },
+  "stages": [
+    {
+      "target_live_rows": 2000000,
+      "icepack_growth": {
+        "exit_code": 0,
+        "seconds": 50.44967174530029,
+        "cpu_seconds": 43.261338,
+        "peak_memory_bytes": 1073745920,
+        "oom_kills": 0,
+        "disk_read_bytes": 2646302720,
+        "disk_written_bytes": 4712034304,
+        "commits": 1,
+        "new_object_bytes": 396829256
+      },
+      "icepack_growth_expired_bytes": 0,
+      "sink_growth": {
+        "seconds": 53.4009644985199,
+        "worker_start_seconds": 12.473007917404175,
+        "commits": 8,
+        "new_file_bytes": 220569537,
+        "cpu_seconds": 102.475538,
+        "peak_memory_bytes": 1073848320,
+        "oom_kills": 0,
+        "disk_read_bytes": 564613120,
+        "disk_written_bytes": 228810752
+      },
+      "growth_compaction": {
+        "procedure_seconds": 17.501060654999947,
+        "rewrite_data_files": {
+          "rewritten_data_files_count": 448,
+          "added_data_files_count": 56,
+          "rewritten_bytes_count": 218629087,
+          "failed_data_files_count": 0,
+          "removed_delete_files_count": 0
+        },
+        "rewrite_position_delete_files": {
+          "rewritten_delete_files_count": 0,
+          "added_delete_files_count": 0,
+          "rewritten_bytes_count": 0,
+          "added_bytes_count": 0
+        },
+        "expire_seconds": 3.6640517389996603,
+        "expire_snapshots": {
+          "deleted_data_files_count": 448,
+          "deleted_position_delete_files_count": 0,
+          "deleted_equality_delete_files_count": 0,
+          "deleted_manifest_files_count": 8,
+          "deleted_manifest_lists_count": 8,
+          "deleted_statistics_files_count": 0
+        },
+        "seconds": 27.213518027999726,
+        "cpu_seconds": 65.942313,
+        "peak_rss_bytes": 879603712,
+        "peak_memory_bytes": 1073750016,
+        "oom_kills": 0,
+        "disk_read_bytes": 478064640,
+        "disk_written_bytes": 268910592,
+        "data_files": 56,
+        "delete_files": 0,
+        "table_bytes": 217982263
+      },
+      "icepack_before": {
+        "data_files": 56,
+        "table_bytes": 396773702,
+        "catalog_bytes": 835993600
+      },
+      "iceberg_before": {
+        "data_files": 56,
+        "delete_files": 0,
+        "table_bytes": 217982263
+      },
+      "window": {
+        "inserts": 110000,
+        "updates": 74000,
+        "deletes": 16000,
+        "kafka_value_bytes": 168084555
+      },
+      "icepack": {
+        "exit_code": 0,
+        "seconds": 109.51596093177795,
+        "cpu_seconds": 43.730556,
+        "peak_memory_bytes": 1074286592,
+        "oom_kills": 0,
+        "disk_read_bytes": 7277174784,
+        "disk_written_bytes": 4883271680,
+        "commits": 4,
+        "new_object_bytes": 1634305168
+      },
+      "icepack_after": {
+        "data_files": 56,
+        "table_bytes": 415548939,
+        "catalog_bytes": 907505664
+      },
+      "icepack_expired_bytes": 1615307630,
+      "sink": {
+        "seconds": 22.23560380935669,
+        "worker_start_seconds": 12.187552452087402,
+        "commits": 2,
+        "new_file_bytes": 21340593,
+        "cpu_seconds": 40.724704,
+        "peak_memory_bytes": 1073856512,
+        "oom_kills": 0,
+        "disk_read_bytes": 558354432,
+        "disk_written_bytes": 25112576
+      },
+      "iceberg_after_sink": {
+        "data_files": 168,
+        "delete_files": 179,
+        "table_bytes": 239076829
+      },
+      "compaction": {
+        "procedure_seconds": 14.867749662999813,
+        "rewrite_data_files": {
+          "rewritten_data_files_count": 168,
+          "added_data_files_count": 56,
+          "rewritten_bytes_count": 238628791,
+          "failed_data_files_count": 0,
+          "removed_delete_files_count": 56
+        },
+        "rewrite_position_delete_files": {
+          "rewritten_delete_files_count": 11,
+          "added_delete_files_count": 0,
+          "rewritten_bytes_count": 17409,
+          "added_bytes_count": 0
+        },
+        "expire_seconds": 2.8719005719999586,
+        "expire_snapshots": {
+          "deleted_data_files_count": 168,
+          "deleted_position_delete_files_count": 67,
+          "deleted_equality_delete_files_count": 112,
+          "deleted_manifest_files_count": 18,
+          "deleted_manifest_lists_count": 5,
+          "deleted_statistics_files_count": 0
+        },
+        "seconds": 21.06144058000018,
+        "cpu_seconds": 57.620301,
+        "peak_rss_bytes": 887537664,
+        "peak_memory_bytes": 1073741824,
+        "oom_kills": 0,
+        "disk_read_bytes": 497094656,
+        "disk_written_bytes": 281575424,
+        "data_files": 56,
+        "delete_files": 0,
+        "table_bytes": 228740242
+      },
+      "live_rows": 2094000,
+      "icepack_matches": true,
+      "iceberg_matches": true
+    },
+    {
+      "target_live_rows": 4000000,
+      "icepack_growth": {
+        "exit_code": 0,
+        "seconds": 203.85191941261292,
+        "cpu_seconds": 70.005074,
+        "peak_memory_bytes": 1073745920,
+        "oom_kills": 0,
+        "disk_read_bytes": 11322748928,
+        "disk_written_bytes": 5025931264,
+        "commits": 1,
+        "new_object_bytes": 793736038
+      },
+      "icepack_growth_expired_bytes": 415548939,
+      "sink_growth": {
+        "seconds": 55.702287673950195,
+        "worker_start_seconds": 11.222634077072144,
+        "commits": 8,
+        "new_file_bytes": 210805105,
+        "cpu_seconds": 95.331282,
+        "peak_memory_bytes": 1073856512,
+        "oom_kills": 0,
+        "disk_read_bytes": 564174848,
+        "disk_written_bytes": 218976256
+      },
+      "growth_compaction": {
+        "procedure_seconds": 17.368674457999987,
+        "rewrite_data_files": {
+          "rewritten_data_files_count": 504,
+          "added_data_files_count": 56,
+          "rewritten_bytes_count": 437658193,
+          "failed_data_files_count": 0,
+          "removed_delete_files_count": 0
+        },
+        "rewrite_position_delete_files": {
+          "rewritten_delete_files_count": 0,
+          "added_delete_files_count": 0,
+          "rewritten_bytes_count": 0,
+          "added_bytes_count": 0
+        },
+        "expire_seconds": 2.9671728519997487,
+        "expire_snapshots": {
+          "deleted_data_files_count": 504,
+          "deleted_position_delete_files_count": 0,
+          "deleted_equality_delete_files_count": 0,
+          "deleted_manifest_files_count": 10,
+          "deleted_manifest_lists_count": 9,
+          "deleted_statistics_files_count": 0
+        },
+        "seconds": 24.002055760000076,
+        "cpu_seconds": 61.220791,
+        "peak_rss_bytes": 949465088,
+        "peak_memory_bytes": 1073745920,
+        "oom_kills": 0,
+        "disk_read_bytes": 700772352,
+        "disk_written_bytes": 490766336,
+        "data_files": 56,
+        "delete_files": 0,
+        "table_bytes": 437274221
+      },
+      "icepack_before": {
+        "data_files": 56,
+        "table_bytes": 793680393,
+        "catalog_bytes": 1712844800
+      },
+      "iceberg_before": {
+        "data_files": 56,
+        "delete_files": 0,
+        "table_bytes": 437274221
+      },
+      "window": {
+        "inserts": 110000,
+        "updates": 74000,
+        "deletes": 16000,
+        "kafka_value_bytes": 168656395
+      },
+      "icepack": {
+        "exit_code": 0,
+        "seconds": 793.1665179729462,
+        "cpu_seconds": 127.163517,
+        "peak_memory_bytes": 1074683904,
+        "oom_kills": 0,
+        "disk_read_bytes": 41326292992,
+        "disk_written_bytes": 7116431360,
+        "commits": 4,
+        "new_object_bytes": 3221467984
+      },
+      "icepack_after": {
+        "data_files": 56,
+        "table_bytes": 812344002,
+        "catalog_bytes": 1784754176
+      },
+      "icepack_expired_bytes": 3202581688,
+      "sink": {
+        "seconds": 25.90735363960266,
+        "worker_start_seconds": 11.115916728973389,
+        "commits": 3,
+        "new_file_bytes": 21721897,
+        "cpu_seconds": 49.116334,
+        "peak_memory_bytes": 1073856512,
+        "oom_kills": 0,
+        "disk_read_bytes": 557002752,
+        "disk_written_bytes": 27082752
+      },
+      "iceberg_after_sink": {
+        "data_files": 224,
+        "delete_files": 275,
+        "table_bytes": 458699515
+      },
+      "compaction": {
+        "procedure_seconds": 17.59895535700025,
+        "rewrite_data_files": {
+          "rewritten_data_files_count": 224,
+          "added_data_files_count": 56,
+          "rewritten_bytes_count": 458128715,
+          "failed_data_files_count": 0,
+          "removed_delete_files_count": 56
+        },
+        "rewrite_position_delete_files": {
+          "rewritten_delete_files_count": 0,
+          "added_delete_files_count": 0,
+          "rewritten_bytes_count": 0,
+          "added_bytes_count": 0
+        },
+        "expire_seconds": 2.9926569469998867,
+        "expire_snapshots": {
+          "deleted_data_files_count": 224,
+          "deleted_position_delete_files_count": 107,
+          "deleted_equality_delete_files_count": 168,
+          "deleted_manifest_files_count": 22,
+          "deleted_manifest_lists_count": 5,
+          "deleted_statistics_files_count": 0
+        },
+        "seconds": 23.95133965800005,
+        "cpu_seconds": 60.672852,
+        "peak_rss_bytes": 1005289472,
+        "peak_memory_bytes": 1073745920,
+        "oom_kills": 0,
+        "disk_read_bytes": 778395648,
+        "disk_written_bytes": 503201792,
+        "data_files": 56,
+        "delete_files": 0,
+        "table_bytes": 448018134
+      },
+      "live_rows": 4094000,
+      "icepack_matches": true,
+      "iceberg_matches": true
+    },
+    {
+      "target_live_rows": 8000000,
+      "growth_compaction": [
+        {
+          "oom": true,
+          "seconds_until_killed": 21.026026642000033,
+          "memory_bytes": 1073741824,
+          "cpu_seconds": 26.188247,
+          "peak_memory_bytes": 1073741824,
+          "oom_kills": 1,
+          "disk_read_bytes": 636981248,
+          "disk_written_bytes": 207015936
+        },
+        {
+          "oom": false,
+          "procedure_seconds": 18.009647988000324,
+          "rewrite_data_files": {
+            "rewritten_data_files_count": 56,
+            "added_data_files_count": 56,
+            "rewritten_bytes_count": 872895686,
+            "failed_data_files_count": 0,
+            "removed_delete_files_count": 0
+          },
+          "rewrite_position_delete_files": {
+            "rewritten_delete_files_count": 0,
+            "added_delete_files_count": 0,
+            "rewritten_bytes_count": 0,
+            "added_bytes_count": 0
+          },
+          "expire_seconds": 3.126011988000755,
+          "expire_snapshots": {
+            "deleted_data_files_count": 952,
+            "deleted_position_delete_files_count": 0,
+            "deleted_equality_delete_files_count": 0,
+            "deleted_manifest_files_count": 34,
+            "deleted_manifest_lists_count": 17,
+            "deleted_statistics_files_count": 0
+          },
+          "seconds": 24.26198927600035,
+          "cpu_seconds": 73.738042,
+          "peak_rss_bytes": 1851482112,
+          "memory_bytes": 2147483648,
+          "peak_memory_bytes": 2147487744,
+          "oom_kills": 0,
+          "disk_read_bytes": 1137401856,
+          "disk_written_bytes": 930353152,
+          "data_files": 56,
+          "delete_files": 0,
+          "table_bytes": 872895686
+        }
+      ],
+      "icepack_before": {
+        "data_files": 56,
+        "table_bytes": 1587071962,
+        "catalog_bytes": 3435749376
+      },
+      "iceberg_before": {
+        "data_files": 56,
+        "delete_files": 0,
+        "table_bytes": 872895686
+      },
+      "window": {
+        "inserts": 110000,
+        "updates": 74000,
+        "deletes": 16000,
+        "kafka_value_bytes": 168826809
+      },
+      "icepack": {
+        "exit_code": 0,
+        "seconds": 2161.441121339798,
+        "cpu_seconds": 299.952824,
+        "peak_memory_bytes": 1074454528,
+        "oom_kills": 0,
+        "disk_read_bytes": 91576987648,
+        "disk_written_bytes": 10553896960,
+        "commits": 4,
+        "new_object_bytes": 6396560722
+      },
+      "icepack_after": {
+        "data_files": 56,
+        "table_bytes": 1606211770,
+        "catalog_bytes": 3509121024
+      },
+      "icepack_expired_bytes": 6377197950,
+      "sink": {
+        "seconds": 22.249141454696655,
+        "worker_start_seconds": 11.72542691230774,
+        "commits": 2,
+        "new_file_bytes": 21490411,
+        "cpu_seconds": 39.687307,
+        "peak_memory_bytes": 1073913856,
+        "oom_kills": 0,
+        "disk_read_bytes": 556838912,
+        "disk_written_bytes": 25137152
+      },
+      "iceberg_after_sink": {
+        "data_files": 168,
+        "delete_files": 173,
+        "table_bytes": 894128765
+      },
+      "compaction": [
+        {
+          "oom": true,
+          "seconds_until_killed": 406.28942192500017,
+          "memory_bytes": 1073741824,
+          "cpu_seconds": 1269.292547,
+          "peak_memory_bytes": 1073741824,
+          "oom_kills": 1,
+          "disk_read_bytes": 1512454901760,
+          "disk_written_bytes": 701906944
+        },
+        {
+          "oom": false,
+          "procedure_seconds": 23.086939348999294,
+          "rewrite_data_files": {
+            "rewritten_data_files_count": 168,
+            "added_data_files_count": 56,
+            "rewritten_bytes_count": 893640205,
+            "failed_data_files_count": 0,
+            "removed_delete_files_count": 56
+          },
+          "rewrite_position_delete_files": {
+            "rewritten_delete_files_count": 5,
+            "added_delete_files_count": 0,
+            "rewritten_bytes_count": 7906,
+            "added_bytes_count": 0
+          },
+          "expire_seconds": 3.0274369420003495,
+          "expire_snapshots": {
+            "deleted_data_files_count": 168,
+            "deleted_position_delete_files_count": 61,
+            "deleted_equality_delete_files_count": 112,
+            "deleted_manifest_files_count": 11,
+            "deleted_manifest_lists_count": 5,
+            "deleted_statistics_files_count": 0
+          },
+          "seconds": 29.412623989001077,
+          "cpu_seconds": 88.097981,
+          "peak_rss_bytes": 1848659968,
+          "memory_bytes": 2147483648,
+          "peak_memory_bytes": 2147487744,
+          "oom_kills": 0,
+          "disk_read_bytes": 1157537792,
+          "disk_written_bytes": 942141440,
+          "data_files": 56,
+          "delete_files": 0,
+          "table_bytes": 883563704
+        }
+      ],
+      "live_rows": 8094000,
+      "icepack_matches": true,
+      "iceberg_matches": true
+    }
+  ]
+}
