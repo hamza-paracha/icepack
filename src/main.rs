@@ -100,6 +100,7 @@ async fn main() -> Result<()> {
             cluster,
             limit,
             max_latency_ms,
+            format,
             table,
         } => {
             let stream = format!(
@@ -112,6 +113,10 @@ async fn main() -> Result<()> {
                 &topic,
                 partition,
                 pipe.restart_offset(),
+                match format {
+                    cli::Format::Normalized => icepack_ingest::kafka::Format::Normalized,
+                    cli::Format::Debezium => icepack_ingest::kafka::Format::Debezium,
+                },
             )?;
             print(kafka::run(source, pipe, limit, max_latency_ms).await?)
         }

@@ -23,13 +23,12 @@ pub async fn run(
             biased;
             result = &mut signal => { result?; break; }
             _ = sleep_until(deadline), if pipe.pending() => {
-                source.pause()?;
                 pipe.publish()?;
-                source.resume()?;
             }
             d = source.next() => {
                 if !pipe.pending() { deadline=Instant::now()+latency; }
-                pipe.push(d?, |paused| if paused {source.pause()} else {source.resume()})?;
+                // Draining blocks this task, and the client queue is bounded.
+                pipe.push(d?, |_| Ok(()))?;
                 seen+=1;
             }
         }

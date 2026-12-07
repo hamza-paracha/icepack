@@ -32,8 +32,9 @@ Replay: skipped 12 events, published 0 snapshots
 
 The demo reads NDJSON and needs no broker. For Kafka input, build with
 `cargo build --locked --features kafka` and run
-`target/debug/icepack kafka --help`. Kafka input accepts normalized CDC JSON
-from an explicitly assigned partition.
+`target/debug/icepack kafka --help`. Kafka input reads an explicitly assigned
+partition and accepts normalized CDC JSON or, with `--format debezium`,
+Debezium Postgres envelopes (JSON without schemas, `REPLICA IDENTITY FULL`).
 
 ### Kafka smoke test
 
@@ -154,6 +155,73 @@ file writing, run the [Criterion suite](benches/pipeline.rs):
 cargo bench --locked --bench pipeline
 ```
 
+## Benchmark against Debezium + Iceberg
+
+[`bench/run.py`](bench/run.py) runs icepack and the Apache Iceberg Kafka
+Connect sink against the same Kafka topic. Debezium captures 1,000,000 changes
+(550,000 inserts, 370,000 updates, 80,000 deletes) from one Postgres table into
+a single partition, 605 MB of JSON. Each consumer then catches up from offset
+zero with a five-second commit interval, into a table partitioned by
+`bucket(shop_id, 8)` and `day`. Both tables are compared with Postgres row for
+row, and each consumer is then killed with `SIGKILL` during ingestion.
+
+![Throughput, memory, CPU, file count, scan times and crash-test results for icepack and the Iceberg sink.](bench/results/summary.png)
+
+| Median of three runs | icepack | Debezium + Iceberg sink |
+| --- | ---: | ---: |
+| Catch-up time (s) | 34.2 [34.0–35.5] | 37.7 [31.0–40.0] |
+| Changes per second | 29,208 | 26,549 |
+| CPU time (core-seconds) | 30.3 | 40.0 |
+| Peak resident memory (MB) | 827 | 1,968 (1,046 idle) |
+| Commits | 20 | 5 |
+| Data files / delete files | 56 / 0 | 280 / 504 |
+| Table bytes on disk | 11,876,654 | 19,154,860 |
+| DuckDB full-table aggregate | 5.3 ms | 290.6 s |
+| DuckDB one shop | 8.6 ms | 27.6 s |
+| DuckDB one day by status | 5.3 ms | 45.5 s |
+| Final rows equal to Postgres | 470,000 of 470,000 | 470,000 of 470,000 |
+
+**Crash test.** The driver replays the topic itself to know the exact table
+after every offset. It killed icepack eight times mid-ingest, at random points
+between commits. After every kill the published table equalled the replay up
+to the committed offset; files from the interrupted commit were left
+unreferenced and never reached readers. After the final restart
+`inspect --verify` passed and the table matched both an
+uninterrupted run and Postgres. The Iceberg sink was killed three times and
+also converged to exactly the Postgres rows, with no duplicate keys.
+
+How to read these numbers:
+
+- **Ingest speed is close to a tie here.** icepack rewrites the affected
+  files on every commit, so its cost per commit grows with the table: a
+  300,000-change run reached 46,264 changes/s, the 1,000,000-change run
+  29,208. The sink appends and defers that work.
+- **The scan gap is the deferred work.** The sink writes an equality-delete
+  file for every update and delete and leaves merging to the reader. The
+  table is measured as the sink left it, with no compaction job, read by
+  DuckDB 1.5.6. A compacted Iceberg table would scan far faster; that was
+  not measured. icepack tables need no compaction.
+- **Memory** compares one icepack process with the whole Connect worker JVM,
+  which idles at about 1 GB.
+- **Scope.** One 4-vCPU, 16 GB VM, one partition, local disk, a Hadoop file
+  catalog, page cache warm. icepack's Debezium input handles this table's
+  schema only; the sink is general. Versions: Postgres 16, Kafka 3.9.2,
+  Debezium 3.7.1, iceberg-kafka-connect 0.6.19 (Iceberg 1.5.2), Java 21.
+
+To reproduce (Docker Compose and Python 3.10+; about 40 minutes, most of it
+the Iceberg scans):
+
+```sh
+cargo build --locked --release --features kafka
+python3 -m venv bench/work/venv
+bench/work/venv/bin/pip install -r bench/requirements.txt
+bench/work/venv/bin/python bench/run.py      # writes bench/results/results.json
+bench/work/venv/bin/python bench/report.py   # renders bench/results/summary.png
+```
+
+`--changes 300000 --runs 1` gives a quick pass. Raw numbers, including every
+kill, are in [`bench/results/results.json`](bench/results/results.json).
+
 ## Design boundaries
 
 - **One source order.** Log coordinates must be comparable for a key. The
@@ -184,6 +252,7 @@ cargo bench --locked --bench pipeline
 | [`icepack-memory`](crates/icepack-memory/) | Arrow batch construction and input buffer budget |
 | [`icepack-compact`](crates/icepack-compact/) | Parquet writing, metadata, and scan pruning |
 | [`icepack-commit`](crates/icepack-commit/) | SQLite key state, manifests, and snapshot publication |
+| [`bench/`](bench/) | Debezium + Iceberg comparison and crash harness |
 
 ## Testing
 
