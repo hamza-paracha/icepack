@@ -8,7 +8,8 @@ per key and publishes the resulting files and input checkpoint together.
 
 ## Quickstart
 
-From the repository root, with Rust and Python 3 (including `venv`):
+From the repository root, with Rust (CI uses 1.94.1), a C toolchain, and
+Python 3 (including `venv`):
 
 ```sh
 cargo build --locked
@@ -36,7 +37,7 @@ from an explicitly assigned partition.
 
 ### Kafka smoke test
 
-With Docker Compose, Bash, and `jq`, run this from the repository root:
+With Docker Compose, a C toolchain, CMake, Bash, and `jq`, run this from the repository root:
 
 ```sh
 docker compose up -d --wait kafka
@@ -132,19 +133,19 @@ Measured over six runs on an Ubuntu 22.04 VM (4 vCPUs, Intel Xeon x86-64,
 
 | Local measurement | One row per file | 500-row micro-batch | Compacted |
 | --- | ---: | ---: | ---: |
-| Write time (ms) | 2,773.4 [2,596.9–3,334.6] | 12.9 [10.2–16.7] | 88.7 [85.2–93.1] |
-| Shop 0 scan time (ms) | 322.39 [319.90–475.33] | 7.01 [6.91–7.21] | 1.86 [1.85–1.88] |
+| Write time (ms) | 3,535.0 [2,963.6–4,094.8] | 16.2 [10.6–19.4] | 77.8 [70.0–125.1] |
+| Shop 0 scan time (ms) | 206.69 [188.59–259.44] | 4.92 [4.64–6.95] | 1.55 [1.44–1.78] |
 | Data files written | 10,000 | 20 | 1 |
-| Parquet data-file bytes on disk | 27,357,052 | 184,246 | 127,504 |
+| Parquet data-file bytes on disk | 27,247,052 | 184,026 | 127,482 |
 | Files opened for shop 0 | 1,250 | 20 | 1 |
-| Parquet bytes requested for shop 0 | 3,242,946 | 181,086 | 102,500 |
+| Parquet bytes requested for shop 0 | 3,229,196 | 180,866 | 102,478 |
 | Rows returned for shop 0 | 1,250 | 1,250 | 1,250 |
 
 ![Parquet bytes on disk and requested by the shop 0 scan for all three layouts.](docs/layout-benchmark.svg)
 
 Compared with the micro-batch writer, icepack took longer to write and
-publish the snapshot, but used 30.8% fewer Parquet bytes on disk and requested
-43.4% fewer bytes for the shop 0 scan. On-disk bytes exclude the catalog and
+publish the snapshot, but used 30.7% fewer Parquet bytes on disk and requested
+43.3% fewer bytes for the shop 0 scan. On-disk bytes exclude the catalog and
 manifests; scan bytes count what the Parquet reader requested, not physical
 disk I/O. For separate local timings of ingestion through publication and
 file writing, run the [Criterion suite](benches/pipeline.rs):
@@ -193,14 +194,15 @@ cargo test --locked --workspace --all-features
 ```
 
 The all-features build includes Kafka and requires a C toolchain and CMake.
-The [convergence tests](tests/convergence.rs) cover reordered updates,
-tombstones, and restart in both write modes. The
-[publication tests](tests/transactions.rs) cover competing writers and an
-interrupted commit. CI also runs the
-[restart smoke test](scripts/check-replay.sh) (Bash and `jq`) and the
-[DuckDB transaction check](scripts/check-transactions.py) from the quickstart.
-A separate CI job runs the [Kafka smoke test](scripts/check-kafka.sh) against
-a Kafka service container.
+These are the checks behind the correctness guarantees:
+
+| Claim | Check |
+| --- | --- |
+| Latest source sequence wins; a late update cannot resurrect a deleted key | [Convergence tests](tests/convergence.rs), in both write modes |
+| A competing writer rechecks the published state; an abrupt exit preserves the previous head and offset | [Publication tests](tests/transactions.rs) |
+| Restarting with identical NDJSON input does not publish another snapshot | [Replay smoke test](scripts/check-replay.sh) |
+| Restarting Kafka input consumes from the next broker offset and publishes the updated row | [Kafka smoke test](scripts/check-kafka.sh), with a real broker in CI |
+| Independent readers can query the published Parquet fixture and verify balanced journal entries | [DuckDB transaction check](scripts/check-transactions.py), on the copy-on-write fixture |
 
 ## License
 

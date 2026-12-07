@@ -10,16 +10,15 @@ license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1"
-arrow-array = "57"
-arrow-schema = "57"
+arrow-array = "60"
+arrow-schema = "60"
 clap = { version = "4", features = ["derive"] }
-fs2 = "0.4"
-parquet = { version = "57", default-features = false, features = ["arrow", "snap", "zstd"] }
-rusqlite = { version = "0.38", features = ["bundled"] }
+parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "fs", "time", "signal"] }
+tokio = "1"
 uuid = { version = "1", features = ["v4"] }
 icepack-state = { path = "crates/icepack-state" }
 icepack-memory = { path = "crates/icepack-memory" }
@@ -35,7 +34,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-kafka = ["icepack-ingest/kafka"]
+kafka = ["icepack-ingest/kafka", "tokio/signal", "tokio/time"]
 
 [dependencies]
 anyhow.workspace = true
@@ -48,13 +47,13 @@ icepack-state.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.8"
 proptest = "1"
 
 [[bench]]

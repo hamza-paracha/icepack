@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use fs2::FileExt;
 use std::{collections::BTreeSet, fs, path::Path};
 
 use crate::{Catalog, lease};
@@ -7,7 +6,8 @@ use crate::{Catalog, lease};
 pub fn orphans(root: &Path, apply: bool) -> Result<Vec<String>> {
     let catalog = Catalog::open(root)?;
     let guard = lease(root)?;
-    FileExt::try_lock_exclusive(&guard)
+    guard
+        .try_lock()
         .context("garbage collection requires all writers to be idle")?;
     let known = catalog
         .db

@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 use icepack_state::{Decision, Event, Op, Partition, Seq, resolve};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 use std::num::NonZeroU16;
 
 pub fn configure(db: &Connection) -> Result<()> {
@@ -51,23 +51,38 @@ pub fn affected(db: &Connection) -> Result<Vec<Partition>> {
         .collect::<Result<_, _>>()?)
 }
 
-pub fn stage(db: &Connection, buckets: NonZeroU16, e: Event) -> Result<Decision> {
-    e.validate()?;
-    let old = db
-        .prepare_cached("SELECT f,p,i FROM incoming WHERE shop=?1 AND id=?2")?
-        .query_row(params![e.shop_id, e.id], |r| {
-            Ok(Seq {
-                file: r.get(0)?,
-                pos: r.get(1)?,
-                index: r.get(2)?,
-            })
+pub struct Stage<'db> {
+    lookup: CachedStatement<'db>,
+    upsert: CachedStatement<'db>,
+    buckets: NonZeroU16,
+}
+
+impl<'db> Stage<'db> {
+    pub fn new(db: &'db Connection, buckets: NonZeroU16) -> Result<Self> {
+        Ok(Self {
+            lookup: db.prepare_cached("SELECT f,p,i FROM incoming WHERE shop=?1 AND id=?2")?,
+            upsert: db
+                .prepare_cached("INSERT OR REPLACE INTO incoming VALUES(?,?,?,?,?,?,?,?,?)")?,
+            buckets,
         })
-        .optional()?;
-    let decision = resolve(old, e.seq);
-    if decision == Decision::Apply {
-        let route = Partition::of(&e, buckets);
-        db.prepare_cached("INSERT OR REPLACE INTO incoming VALUES(?,?,?,?,?,?,?,?,?)")?
-            .execute(params![
+    }
+
+    pub fn row(&mut self, e: Event) -> Result<Decision> {
+        e.validate()?;
+        let old = self
+            .lookup
+            .query_row(params![e.shop_id, e.id], |r| {
+                Ok(Seq {
+                    file: r.get(0)?,
+                    pos: r.get(1)?,
+                    index: r.get(2)?,
+                })
+            })
+            .optional()?;
+        let decision = resolve(old, e.seq);
+        if decision == Decision::Apply {
+            let route = Partition::of(&e, self.buckets);
+            self.upsert.execute(params![
                 e.shop_id,
                 e.id,
                 e.seq.file,
@@ -78,8 +93,9 @@ pub fn stage(db: &Connection, buckets: NonZeroU16, e: Event) -> Result<Decision>
                 e.op == Op::Delete,
                 serde_json::to_string(&e)?
             ])?;
+        }
+        Ok(decision)
     }
-    Ok(decision)
 }
 
 pub fn checkpoint(db: &Connection, stream: &str) -> Result<i64> {

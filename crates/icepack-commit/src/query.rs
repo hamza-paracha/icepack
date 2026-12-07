@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 use icepack_compact::{Change, Content};
-use icepack_state::Event;
+use icepack_state::{Event, Partition};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -22,8 +22,9 @@ impl Catalog {
         let mut report = Scan::default();
         let refs: Vec<ManifestRef> = load(&self.root, &snapshot.manifest_list)?;
         let mut files = Vec::new();
+        let bucket = Partition::bucket_for(shop, snapshot.spec.buckets);
         for r in refs {
-            if i64::from(r.partition.bucket) != shop % i64::from(snapshot.spec.buckets.get()) {
+            if r.partition.bucket != bucket {
                 continue;
             }
             let manifest: Manifest = load(&self.root, &r.path)?;

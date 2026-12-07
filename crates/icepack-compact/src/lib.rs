@@ -54,7 +54,7 @@ impl Layout {
         };
         let mut props = WriterProperties::builder()
             .set_compression(codec)
-            .set_max_row_group_size(self.group_rows)
+            .set_max_row_group_row_count(Some(self.group_rows))
             .set_statistics_enabled(EnabledStatistics::Chunk)
             .set_dictionary_enabled(false);
         for name in ["status", "currency", "op"] {

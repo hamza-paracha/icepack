@@ -87,9 +87,13 @@ pub struct Partition {
 }
 
 impl Partition {
+    pub fn bucket_for(shop_id: i64, buckets: std::num::NonZeroU16) -> u16 {
+        (shop_id as u64 % u64::from(buckets.get())) as u16
+    }
+
     pub fn of(event: &Event, buckets: std::num::NonZeroU16) -> Self {
         Self {
-            bucket: (event.shop_id as u64 % u64::from(buckets.get())) as u16,
+            bucket: Self::bucket_for(event.shop_id, buckets),
             day: event.day,
         }
     }

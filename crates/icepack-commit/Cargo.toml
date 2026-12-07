@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 arrow-array.workspace = true
-fs2.workspace = true
 icepack-compact.workspace = true
 icepack-memory.workspace = true
 icepack-state.workspace = true
