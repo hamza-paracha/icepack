@@ -1,0 +1,63 @@
+"""Compacts one Iceberg table of the benchmark warehouse inside the compact container.
+
+Run as `python3 compact.py <namespace.table>`. It starts Spark in local mode as
+a child process, so the CPU time and peak resident memory it prints cover the
+whole Spark JVM, including its start-up.
+"""
+
+import json
+import resource
+import subprocess
+import sys
+import time
+
+DRIVER = """
+import json, sys, time
+from pyspark.sql import SparkSession
+
+spark = (SparkSession.builder.appName("compact")
+         .config("spark.sql.extensions",
+                 "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+         .config("spark.sql.catalog.local", "org.apache.iceberg.spark.SparkCatalog")
+         .config("spark.sql.catalog.local.type", "hadoop")
+         .config("spark.sql.catalog.local.warehouse", "file:///warehouse")
+         .config("spark.ui.enabled", "false")
+         .getOrCreate())
+table = sys.argv[1]
+started = time.monotonic()
+# Rewriting every data file applies all deletes. Equality deletes then no longer
+# match any file and are dropped; position deletes still name the old files and
+# are dropped by the second procedure.
+data = spark.sql(f\"\"\"CALL local.system.rewrite_data_files(
+    table => '{table}',
+    options => map('rewrite-all', 'true', 'remove-dangling-deletes', 'true'))\"\"\").collect()[0]
+deletes = spark.sql(f\"\"\"CALL local.system.rewrite_position_delete_files(
+    table => '{table}', options => map('rewrite-all', 'true'))\"\"\").collect()[0]
+seconds = time.monotonic() - started
+print("RESULT " + json.dumps({"procedure_seconds": seconds, "rewrite_data_files": data.asDict(),
+                              "rewrite_position_delete_files": deletes.asDict()}), flush=True)
+spark.stop()
+"""
+
+
+def main():
+    with open("/tmp/compact_driver.py", "w") as handle:
+        handle.write(DRIVER)
+    started = time.monotonic()
+    output = subprocess.run(
+        ["/opt/spark/bin/spark-submit", "--master", "local[*]",
+         "--jars", "/opt/iceberg-spark-runtime.jar", "/tmp/compact_driver.py", sys.argv[1]],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    wall = time.monotonic() - started
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    result = json.loads(next(l for l in output.splitlines() if l.startswith("RESULT "))[7:])
+    print(json.dumps({
+        **result,
+        "seconds": wall,
+        "cpu_seconds": usage.ru_utime + usage.ru_stime,
+        "peak_rss_bytes": usage.ru_maxrss * 1024,
+    }))
+
+
+if __name__ == "__main__":
+    main()

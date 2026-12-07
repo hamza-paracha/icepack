@@ -4,11 +4,12 @@
     "cores": 4,
     "memory_gb": 16,
     "kernel": "6.8.0-1060-aws",
-    "icepack": "bf11c5a",
+    "icepack": "218c48a-dirty",
     "postgres": "16",
     "kafka": "3.9.2",
     "debezium": "3.7.1.Final",
     "iceberg_sink": "iceberg-kafka-connect 0.6.19 (Iceberg 1.5.2) on Kafka Connect 3.7, Java 21",
+    "iceberg_compaction": "Spark 3.5.8 rewrite_data_files, Iceberg 1.10.1, Java 17",
     "duckdb": "1.5.6"
   },
   "workload": {
@@ -23,53 +24,175 @@
     "seed": 17,
     "commit_interval_ms": 5000,
     "buckets": 8,
-    "postgres_load_seconds": 13.03
+    "postgres_load_seconds": 13.65
   },
   "ingest": {
     "icepack": {
-      "seconds": 34.237278850000166,
-      "changes_per_second": 29207.928713645277,
-      "cpu_seconds": 30.257348,
-      "peak_rss_bytes": 827043840,
+      "seconds": 37.99161879999997,
+      "changes_per_second": 26321.59490924353,
+      "cpu_seconds": 34.37022,
+      "peak_rss_bytes": 831352832,
       "commits": 20,
       "data_files": 56,
       "delete_files": 0,
-      "table_bytes": 11876654,
+      "table_bytes": 11929139,
       "all_seconds": [
-        34.039,
-        35.54,
-        34.237
+        35.812,
+        37.992,
+        39.878
       ]
     },
     "iceberg": {
-      "seconds": 37.666261196136475,
-      "changes_per_second": 26548.95835805898,
-      "cpu_seconds": 39.959467000000004,
-      "peak_rss_bytes": 1967767552,
-      "idle_worker_bytes": 1045671936,
+      "seconds": 39.51678490638733,
+      "changes_per_second": 25305.702434267725,
+      "cpu_seconds": 43.493871,
+      "peak_rss_bytes": 1942351872,
+      "idle_worker_bytes": 502484992,
       "commits": 5,
       "data_files": 280,
       "delete_files": 504,
-      "table_bytes": 19154860,
+      "table_bytes": 19158115,
       "all_seconds": [
-        30.965,
-        40.019,
-        37.666
+        31.071,
+        46.379,
+        39.517
       ]
     }
   },
   "scan_ms": {
     "full_aggregate": {
-      "icepack": 5.282802999772684,
-      "iceberg": 290636.56880100054
+      "icepack": 6.238746999997602,
+      "iceberg": 309855.2129709999
     },
     "one_shop": {
-      "icepack": 8.582592000493605,
-      "iceberg": 27593.865128999823
+      "icepack": 11.91499800006568,
+      "iceberg": 26791.73518200014
     },
     "one_day_by_status": {
-      "icepack": 5.309914000463323,
-      "iceberg": 45485.189060000266
+      "icepack": 5.2546759998222115,
+      "iceberg": 46553.276797999846
+    }
+  },
+  "compaction": {
+    "procedure_seconds": 13.867422669999996,
+    "rewrite_data_files": {
+      "rewritten_data_files_count": 280,
+      "added_data_files_count": 56,
+      "rewritten_bytes_count": 17529501,
+      "failed_data_files_count": 0,
+      "removed_delete_files_count": 56
+    },
+    "rewrite_position_delete_files": {
+      "rewritten_delete_files_count": 56,
+      "added_delete_files_count": 0,
+      "rewritten_bytes_count": 95816,
+      "added_bytes_count": 0
+    },
+    "seconds": 17.67134954500034,
+    "cpu_seconds": 49.686150999999995,
+    "peak_rss_bytes": 1372364800,
+    "snapshot_summaries": [
+      {
+        "operation": "replace",
+        "added-data-files": "56",
+        "deleted-data-files": "280",
+        "removed-equality-delete-files": "168",
+        "removed-position-delete-files": "224",
+        "removed-delete-files": "392",
+        "added-records": "470000",
+        "deleted-records": "920000",
+        "added-files-size": "9135797",
+        "removed-files-size": "18962699",
+        "removed-position-deletes": "220770",
+        "removed-equality-deletes": "208336",
+        "changed-partition-count": "56",
+        "total-records": "470000",
+        "total-files-size": "9331213",
+        "total-data-files": "56",
+        "total-delete-files": "112",
+        "total-position-deletes": "976",
+        "total-equality-deletes": "19918",
+        "engine-version": "3.5.8",
+        "app-id": "local-1796654711142",
+        "engine-name": "spark",
+        "iceberg-version": "Apache Iceberg 1.10.1 (commit ccb8bc435062171e64bc8b7e5f56e6aed9c5b934)"
+      },
+      {
+        "operation": "replace",
+        "removed-equality-delete-files": "56",
+        "removed-delete-files": "56",
+        "removed-files-size": "99600",
+        "removed-equality-deletes": "19918",
+        "changed-partition-count": "56",
+        "total-records": "470000",
+        "total-files-size": "9231613",
+        "total-data-files": "56",
+        "total-delete-files": "56",
+        "total-position-deletes": "976",
+        "total-equality-deletes": "0",
+        "engine-version": "3.5.8",
+        "app-id": "local-1796654711142",
+        "engine-name": "spark",
+        "iceberg-version": "Apache Iceberg 1.10.1 (commit ccb8bc435062171e64bc8b7e5f56e6aed9c5b934)"
+      },
+      {
+        "operation": "replace",
+        "removed-position-delete-files": "56",
+        "removed-delete-files": "56",
+        "removed-files-size": "95816",
+        "removed-position-deletes": "976",
+        "changed-partition-count": "56",
+        "total-records": "470000",
+        "total-files-size": "9135797",
+        "total-data-files": "56",
+        "total-delete-files": "0",
+        "total-position-deletes": "0",
+        "total-equality-deletes": "0",
+        "engine-version": "3.5.8",
+        "app-id": "local-1796654711142",
+        "engine-name": "spark",
+        "iceberg-version": "Apache Iceberg 1.10.1 (commit ccb8bc435062171e64bc8b7e5f56e6aed9c5b934)"
+      }
+    ],
+    "data_files": 56,
+    "delete_files": 0,
+    "table_bytes": 9135797
+  },
+  "scan_ms_compacted": {
+    "full_aggregate": {
+      "icepack": 10.196506999818666,
+      "iceberg": 8.886850000180857
+    },
+    "one_shop": {
+      "icepack": 4.901436000182002,
+      "iceberg": 5.008069999803411
+    },
+    "one_day_by_status": {
+      "icepack": 5.330068000148458,
+      "iceberg": 5.67523900008382
+    }
+  },
+  "scan_ms_breakdown": {
+    "full_aggregate": {
+      "iceberg_scan": 309855.2129709999,
+      "data_files_without_deletes": 19.395831000110775,
+      "compacted_iceberg_scan": 8.886850000180857,
+      "compacted_data_files": 5.133619999924122,
+      "icepack": 10.196506999818666
+    },
+    "one_shop": {
+      "iceberg_scan": 26791.73518200014,
+      "data_files_without_deletes": 16.680162999819004,
+      "compacted_iceberg_scan": 5.008069999803411,
+      "compacted_data_files": 4.563313999824459,
+      "icepack": 4.901436000182002
+    },
+    "one_day_by_status": {
+      "iceberg_scan": 46553.276797999846,
+      "data_files_without_deletes": 9.316982999735046,
+      "compacted_iceberg_scan": 5.67523900008382,
+      "compacted_data_files": 3.2121260001076735,
+      "icepack": 5.330068000148458
     }
   },
   "correctness": {
@@ -77,64 +200,65 @@
     "icepack_digest": "7ef7461deea2d153",
     "iceberg_digest": "7ef7461deea2d153",
     "icepack_matches_postgres": true,
-    "iceberg_matches_postgres": true
+    "iceberg_matches_postgres": true,
+    "compacted_iceberg_matches_postgres": true
   },
   "crash": {
     "icepack": {
       "kills": [
         {
-          "kill_after_seconds": 14.747,
+          "kill_after_seconds": 16.298,
           "killed_while_running": true,
-          "committed_offset": 549999,
+          "committed_offset": 599999,
           "orphaned_generations": 0,
           "matches_replay_prefix": true
         },
         {
-          "kill_after_seconds": 9.598,
+          "kill_after_seconds": 9.475,
           "killed_while_running": true,
-          "committed_offset": 749999,
+          "committed_offset": 799999,
           "orphaned_generations": 1,
           "matches_replay_prefix": true
         },
         {
-          "kill_after_seconds": 6.389,
+          "kill_after_seconds": 5.739,
           "killed_while_running": true,
-          "committed_offset": 849999,
+          "committed_offset": 899999,
           "orphaned_generations": 2,
           "matches_replay_prefix": true
         },
         {
-          "kill_after_seconds": 2.006,
-          "killed_while_running": true,
-          "committed_offset": 849999,
-          "orphaned_generations": 3,
-          "matches_replay_prefix": true
-        },
-        {
-          "kill_after_seconds": 3.474,
+          "kill_after_seconds": 1.64,
           "killed_while_running": true,
           "committed_offset": 899999,
           "orphaned_generations": 3,
           "matches_replay_prefix": true
         },
         {
-          "kill_after_seconds": 2.389,
+          "kill_after_seconds": 2.726,
           "killed_while_running": true,
-          "committed_offset": 899999,
+          "committed_offset": 949999,
+          "orphaned_generations": 3,
+          "matches_replay_prefix": true
+        },
+        {
+          "kill_after_seconds": 1.593,
+          "killed_while_running": true,
+          "committed_offset": 949999,
           "orphaned_generations": 4,
           "matches_replay_prefix": true
         },
         {
-          "kill_after_seconds": 2.301,
+          "kill_after_seconds": 1.544,
           "killed_while_running": true,
-          "committed_offset": 899999,
+          "committed_offset": 949999,
           "orphaned_generations": 5,
           "matches_replay_prefix": true
         },
         {
-          "kill_after_seconds": 1.169,
+          "kill_after_seconds": 0.916,
           "killed_while_running": true,
-          "committed_offset": 899999,
+          "committed_offset": 949999,
           "orphaned_generations": 6,
           "matches_replay_prefix": true
         }
@@ -148,15 +272,15 @@
     "iceberg": {
       "kills": [
         {
-          "kill_after_seconds": 24.831,
+          "kill_after_seconds": 25.314,
           "snapshots_at_kill": 3
         },
         {
-          "kill_after_seconds": 30.193,
+          "kill_after_seconds": 30.939,
           "snapshots_at_kill": 3
         },
         {
-          "kill_after_seconds": 33.089,
+          "kill_after_seconds": 33.978,
           "snapshots_at_kill": 3
         }
       ],

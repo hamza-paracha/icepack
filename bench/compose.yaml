@@ -76,3 +76,15 @@ services:
       - ./work/iceberg:/warehouse
       # Hadoop's login needs a passwd entry for the mapped host uid.
       - ./work/passwd:/etc/passwd:ro
+  # Compacts one sink table in place with Spark's rewrite_data_files.
+  compact:
+    image: apache/spark:3.5.8-java17-python3
+    user: "${BENCH_UID:-1000}:0"
+    command: ["sleep", "infinity"]
+    environment:
+      HOME: /tmp
+    volumes:
+      - ./plugins/iceberg-spark-runtime-3.5_2.12-1.10.1.jar:/opt/iceberg-spark-runtime.jar:ro
+      - ./compact.py:/opt/compact.py:ro
+      - ./work/iceberg:/warehouse
+      - ./work/passwd:/etc/passwd:ro
