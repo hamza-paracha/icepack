@@ -81,7 +81,7 @@ pub enum Command {
         micro_batch_rows: NonZeroUsize,
     },
     #[cfg(feature = "kafka")]
-    /// Consume normalized CDC JSON records from an explicitly assigned Kafka partition
+    /// Consume CDC JSON records from an explicitly assigned Kafka partition
     Kafka {
         #[arg(long)]
         brokers: String,
@@ -96,6 +96,9 @@ pub enum Command {
         limit: Option<u64>,
         #[arg(long, default_value_t = 1000)]
         max_latency_ms: u64,
+        /// Record encoding: icepack's normalized events or Debezium Postgres envelopes
+        #[arg(long, value_enum, default_value = "normalized")]
+        format: Format,
         #[command(flatten)]
         table: Table,
     },
@@ -129,6 +132,13 @@ impl Sim {
         }
         .validate()
     }
+}
+
+#[cfg(feature = "kafka")]
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Format {
+    Normalized,
+    Debezium,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

@@ -1,5 +1,6 @@
 //! Replayable change streams.
 
+pub mod debezium;
 #[cfg(feature = "kafka")]
 pub mod kafka;
 

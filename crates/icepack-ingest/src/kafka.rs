@@ -3,17 +3,30 @@ use icepack_state::Event;
 use rdkafka::consumer::{Consumer, StreamConsumer};
 use rdkafka::{ClientConfig, Message, Offset, TopicPartitionList};
 
-use crate::{Delivery, MAX_FRAME};
+use crate::{Delivery, MAX_FRAME, debezium};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Format {
+    /// icepack's own normalized event JSON.
+    #[default]
+    Normalized,
+    /// Schemaless Debezium envelopes from the Postgres connector.
+    Debezium,
+}
 
 pub struct Kafka {
-    // pause/resume can attach native partition references to this list.
-    // Rust drops fields in declaration order: release them before the client.
-    assignment: TopicPartitionList,
     consumer: StreamConsumer,
+    format: Format,
 }
 
 impl Kafka {
-    pub fn connect(brokers: &str, topic: &str, partition: i32, last: i64) -> Result<Self> {
+    pub fn connect(
+        brokers: &str,
+        topic: &str,
+        partition: i32,
+        last: i64,
+        format: Format,
+    ) -> Result<Self> {
         ensure!(partition >= 0, "negative Kafka partition");
         let consumer: StreamConsumer = ClientConfig::new()
             .set("bootstrap.servers", brokers)
@@ -22,7 +35,15 @@ impl Kafka {
             .set("enable.auto.offset.store", "false")
             .set("auto.offset.reset", "error")
             .set("isolation.level", "read_committed")
+            // This queue is the only client-side buffer, so it bounds memory
+            // while the pipeline is busy. It fills on every fetch: the default
+            // one-second backoff would cap ingestion near 1 MB/s.
             .set("queued.max.messages.kbytes", "1024")
+            .set("fetch.queue.backoff.ms", "5")
+            // The small queue fills on every fetch; the default one-second
+            // backoff would cap ingestion near 1 MB/s.
+            .set("fetch.queue.backoff.ms", "5")
+            .set("fetch.error.backoff.ms", "1")
             .create()?;
         let mut assignment = TopicPartitionList::new();
         let next = if last < 0 {
@@ -32,25 +53,21 @@ impl Kafka {
         };
         assignment.add_partition_offset(topic, partition, next)?;
         consumer.assign(&assignment)?;
-        Ok(Self {
-            consumer,
-            assignment,
-        })
-    }
-
-    pub fn pause(&self) -> Result<()> {
-        Ok(self.consumer.pause(&self.assignment)?)
-    }
-    pub fn resume(&self) -> Result<()> {
-        Ok(self.consumer.resume(&self.assignment)?)
+        Ok(Self { consumer, format })
     }
 
     pub async fn next(&self) -> Result<Delivery> {
         let msg = self.consumer.recv().await?;
         let payload = msg.payload().context("Kafka record has no CDC envelope")?;
         ensure!(payload.len() <= MAX_FRAME, "oversized Kafka record");
-        let event: Event = serde_json::from_slice(payload)?;
-        event.validate()?;
+        let event = match self.format {
+            Format::Normalized => {
+                let event: Event = serde_json::from_slice(payload)?;
+                event.validate()?;
+                event
+            }
+            Format::Debezium => debezium::decode(payload)?,
+        };
         Ok(Delivery {
             offset: msg.offset(),
             event,
@@ -98,9 +115,7 @@ mod tests {
                 .map_err(|(e, _)| e)?;
         }
         for last in [-1, 0, 1] {
-            let k = Kafka::connect(&addr, "changes", 1, last)?;
-            k.pause()?;
-            k.resume()?;
+            let k = Kafka::connect(&addr, "changes", 1, last, Format::Normalized)?;
             let d = tokio::time::timeout(Duration::from_secs(10), k.next()).await??;
             assert_eq!(d.offset, last + 1);
             assert_eq!(d.event, sim.at(last + 1)?.event);
