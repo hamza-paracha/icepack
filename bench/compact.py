@@ -2,17 +2,19 @@
 
 Run as `python3 compact.py <namespace.table>`. It starts Spark in local mode as
 a child process, so the CPU time and peak resident memory it prints cover the
-whole Spark JVM, including its start-up.
+whole Spark JVM, including its start-up. With `--every SECONDS --stop FILE` it
+keeps one Spark session and compacts again SECONDS after each compaction ends,
+until FILE exists, printing every attempt.
 """
 
+import argparse
 import json
 import resource
 import subprocess
-import sys
 import time
 
 DRIVER = """
-import json, sys, time
+import json, os, sys, time
 from pyspark.sql import SparkSession
 
 spark = (SparkSession.builder.appName("compact")
@@ -23,30 +25,59 @@ spark = (SparkSession.builder.appName("compact")
          .config("spark.sql.catalog.local.warehouse", "file:///warehouse")
          .config("spark.ui.enabled", "false")
          .getOrCreate())
-table = sys.argv[1]
-started = time.monotonic()
-# Rewriting every data file applies all deletes. Equality deletes then no longer
-# match any file and are dropped; position deletes still name the old files and
-# are dropped by the second procedure.
-data = spark.sql(f\"\"\"CALL local.system.rewrite_data_files(
-    table => '{table}',
-    options => map('rewrite-all', 'true', 'remove-dangling-deletes', 'true'))\"\"\").collect()[0]
-deletes = spark.sql(f\"\"\"CALL local.system.rewrite_position_delete_files(
-    table => '{table}', options => map('rewrite-all', 'true'))\"\"\").collect()[0]
-seconds = time.monotonic() - started
-print("RESULT " + json.dumps({"procedure_seconds": seconds, "rewrite_data_files": data.asDict(),
-                              "rewrite_position_delete_files": deletes.asDict()}), flush=True)
+table, every, stop = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+
+
+def compact():
+    started = time.monotonic()
+    # Rewriting every data file applies all deletes. Equality deletes then no longer
+    # match any file and are dropped; position deletes still name the old files and
+    # are dropped by the second procedure.
+    data = spark.sql(f\"\"\"CALL local.system.rewrite_data_files(
+        table => '{table}',
+        options => map('rewrite-all', 'true', 'remove-dangling-deletes', 'true'))\"\"\").collect()[0]
+    deletes = spark.sql(f\"\"\"CALL local.system.rewrite_position_delete_files(
+        table => '{table}', options => map('rewrite-all', 'true'))\"\"\").collect()[0]
+    return {"procedure_seconds": time.monotonic() - started,
+            "rewrite_data_files": data.asDict(),
+            "rewrite_position_delete_files": deletes.asDict()}
+
+
+if every < 0:
+    print("RESULT " + json.dumps(compact()), flush=True)
+else:
+    attempts = []
+    while not os.path.exists(stop):
+        started = time.time()
+        try:
+            attempt = {"ok": True, **compact()}
+        except Exception as error:
+            lines = str(error).splitlines()
+            cause = next((l for l in lines if "Exception" in l), lines[0] if lines else "")
+            attempt = {"ok": False, "error": cause.strip()[:300]}
+        attempt.update(started=started, seconds=time.time() - started)
+        attempts.append(attempt)
+        deadline = time.monotonic() + every
+        while time.monotonic() < deadline and not os.path.exists(stop):
+            time.sleep(0.2)
+    print("RESULT " + json.dumps({"attempts": attempts}), flush=True)
 spark.stop()
 """
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("table")
+    parser.add_argument("--every", type=float, default=-1)
+    parser.add_argument("--stop", default="/nonexistent")
+    args = parser.parse_args()
     with open("/tmp/compact_driver.py", "w") as handle:
         handle.write(DRIVER)
     started = time.monotonic()
     output = subprocess.run(
         ["/opt/spark/bin/spark-submit", "--master", "local[*]",
-         "--jars", "/opt/iceberg-spark-runtime.jar", "/tmp/compact_driver.py", sys.argv[1]],
+         "--jars", "/opt/iceberg-spark-runtime.jar", "/tmp/compact_driver.py",
+         args.table, str(args.every), args.stop],
         check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
     wall = time.monotonic() - started
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)

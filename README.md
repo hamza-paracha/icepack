@@ -178,8 +178,9 @@ Read these numbers with care:
   reader. As the sink left it, DuckDB 1.5.6 took 27 to 310 seconds per query;
   after one Spark compaction (17.7 s, 49.7 core-seconds) the same queries took
   5 to 9 ms, level with icepack. icepack pays that cost on every commit
-  instead. I compacted once, after ingest, at this size; I did not measure
-  compaction running alongside ingest or on a table larger than RAM.
+  instead. I compacted once, after ingest, at this size; compaction running
+  alongside ingest is measured in the next section, and I did not measure a
+  table larger than RAM.
 - **Memory** compares one icepack process with a whole Connect worker JVM,
   which idled at 502 MB in this run.
 - **Scope.** One 4-vCPU, 16 GB VM, one partition, local disk, warm page
@@ -201,6 +202,71 @@ bench/work/venv/bin/python bench/report.py   # renders bench/results/summary.png
 
 `--changes 300000 --runs 1` is a quick pass. Every number, including each
 kill, is in [`bench/results/results.json`](bench/results/results.json).
+
+## Benchmark: ingest under concurrent queries
+
+[`bench/under_load.py`](bench/under_load.py) reuses the same 1,000,000
+captured changes and copies them into a fresh one-partition topic per
+scenario, either all at once (catch-up) or at 5,000 changes/s (live stream).
+One consumer ingests it with a five-second commit interval while two reader
+processes (DuckDB 1.5.6, two threads and 3 GB each) loop over the three
+queries above against the newest published snapshot, with a 60 s limit per
+query. The driver replays the topic itself, so every reader answer is checked
+against the exact table at that snapshot's offset, and the final table
+against the full replay. In one live sink run, Spark compacts the table in a
+loop, 30 s after each attempt ends.
+
+| 1,000,000 changes | icepack | Iceberg sink |
+| --- | ---: | ---: |
+| Catch-up alone (s, changes/s) | 35.4 (28,238) | 32.3 (31,003) |
+| Catch-up with readers (s, changes/s) | 39.8 (25,154) | 38.2 (26,150) |
+| Live 5,000/s alone (changes/s) | 4,963 | 4,924 |
+| Live 5,000/s with readers (changes/s) | 4,933 | 4,891 |
+| Live with readers, visibility lag p50 / p99 / max (s) | 4.3 / 8.4 / 8.9 | 4.8 / 7.7 / 8.1 |
+| Live with readers, queries completed (all three) | 38,295 | 581 |
+| Live with readers, queries per minute | 11,334 | 170 |
+| Live with readers, latency p50 / p95 / max | 5–6 ms / 10–11 ms / 39 ms | 15–19 ms / 34–51 ms / 15.6 s |
+| Live with readers, queries over the 60 s limit | 0 | 4 |
+| Reader answers wrong | 0 of 38,295 | 0 of 581 |
+| Final table equal to the replay | yes | yes |
+
+Visibility lag runs from Kafka acknowledging a change to the first published
+snapshot that contains it, polled every 100 ms. Latency ranges span the three
+queries. With readers, icepack's catch-up answered 6,910 queries (0 wrong);
+the sink's answered 256 (0 wrong).
+
+**Compaction during ingest.** All five Spark compaction attempts on the live
+sink table failed with `Cannot commit rewrite because of a ValidationException
+or CommitFailedException`: each rewrite took 8 to 28 s, and the sink committed
+new snapshots in that time. Ingest kept its rate (4,911 changes/s) and readers
+stayed correct (0 wrong of 1,122), but the table was never compacted while
+the stream ran. Iceberg's `partial-progress.enabled` option, which the error
+suggests, was not tried.
+
+Read these numbers with care:
+
+- **Readers do not slow either writer much.** Two readers cost icepack 11%
+  of its catch-up rate and the sink 16%; at 5,000 changes/s both kept up.
+- **The read gap is delete merging again.** The sink's completed queries are
+  fast at the median, but a few took seconds and four hit the 60 s limit, 240
+  of the two readers' 409 seconds. The final as-written table took DuckDB
+  239 s for one full-table aggregate after the catch-up, and over 300 s after
+  each live run; one Spark compaction afterwards (12 to 42 s) brought it back
+  to an exact match with the replay.
+- **Freshness is the commit interval.** Both engines published 33 to 39
+  snapshots per live run and made every change visible within 9.3 s.
+- **Scope.** Same VM and versions as above, one run per scenario, one
+  partition; reader and writer share the 4 vCPUs.
+
+To reproduce it (after the setup above, about 90 minutes):
+
+```sh
+bench/work/venv/bin/python bench/under_load.py  # writes bench/results/under_load.json
+```
+
+`--only icepack.live_readers` runs one scenario; `--changes 100000` is a
+quick pass. Every number is in
+[`bench/results/under_load.json`](bench/results/under_load.json).
 
 ## Fault injection
 
