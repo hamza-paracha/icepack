@@ -17,7 +17,7 @@ jobs:
   check:
     name: Rust checks and checkpoint replay
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: 1.94.1
       CARGO_TERM_COLOR: always
@@ -47,7 +47,7 @@ jobs:
   kafka:
     name: Kafka broker smoke test
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       RUSTUP_TOOLCHAIN: 1.94.1
       CARGO_TERM_COLOR: always

@@ -11,8 +11,10 @@ license = "MIT"
 [workspace.dependencies]
 anyhow = "1"
 arrow-array = "60"
+arrow-cast = "60"
 arrow-schema = "60"
 clap = { version = "4", features = ["derive"] }
+duckdb = { version = "1.20001", features = ["parquet"] }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -57,6 +59,7 @@ libc = "0.2"
 [dev-dependencies]
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = { version = "1", default-features = false, features = ["std", "timeout"] }
+rusqlite.workspace = true
 
 [[bench]]
 name = "pipeline"

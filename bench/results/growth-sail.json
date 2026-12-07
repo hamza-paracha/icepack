@@ -1,0 +1,458 @@
+{
+  "settings": {
+    "stages": "2000000,4000000,8000000",
+    "window": 200000,
+    "memory_mb": 1024,
+    "note_bytes": 256,
+    "shops": 64,
+    "seed": 17,
+    "commit_ms": 5000,
+    "commit_every": 50000,
+    "compactor": "sail",
+    "resume": false,
+    "memory_bytes": 1073741824,
+    "sink_heap_mb": 640,
+    "spark_driver_mb": 640,
+    "buckets": 8,
+    "days": 7
+  },
+  "environment": {
+    "cpus": 4,
+    "kernel": "6.8.0-1060-aws",
+    "memory_bytes": 16770650112
+  },
+  "stages": [
+    {
+      "target_live_rows": 2000000,
+      "icepack_growth": {
+        "exit_code": 0,
+        "seconds": 42.60231375694275,
+        "cpu_seconds": 36.60608,
+        "peak_memory_bytes": 1073745920,
+        "oom_kills": 0,
+        "disk_read_bytes": 1240145920,
+        "disk_written_bytes": 2295873536,
+        "commits": 1,
+        "new_object_bytes": 396828006
+      },
+      "icepack_growth_expired_bytes": 0,
+      "sink_growth": {
+        "seconds": 53.78304648399353,
+        "worker_start_seconds": 12.573480367660522,
+        "commits": 8,
+        "new_file_bytes": 220447204,
+        "cpu_seconds": 103.609442,
+        "peak_memory_bytes": 1073860608,
+        "oom_kills": 0,
+        "disk_read_bytes": 562180096,
+        "disk_written_bytes": 227725312
+      },
+      "growth_compaction": [
+        {
+          "oom": true,
+          "seconds_until_killed": 6.515827316000468,
+          "memory_bytes": 1073741824,
+          "cpu_seconds": 17.988854,
+          "peak_memory_bytes": 1073741824,
+          "oom_kills": 1,
+          "disk_read_bytes": 5043372032,
+          "disk_written_bytes": 0
+        },
+        {
+          "oom": true,
+          "seconds_until_killed": 69.54034764600055,
+          "memory_bytes": 2147483648,
+          "cpu_seconds": 163.998548,
+          "peak_memory_bytes": 2147483648,
+          "oom_kills": 1,
+          "disk_read_bytes": 174489735168,
+          "disk_written_bytes": 2752512
+        },
+        {
+          "oom": false,
+          "procedure_seconds": 1.0280129660004604,
+          "expired_bytes": 222968098,
+          "expire_seconds": 0.1355093170004693,
+          "seconds": 1.8028174740002214,
+          "memory_bytes": 4294967296,
+          "cpu_seconds": 3.321615,
+          "peak_memory_bytes": 2669953024,
+          "oom_kills": 0,
+          "disk_read_bytes": 385703936,
+          "disk_written_bytes": 224161792,
+          "data_files": 202,
+          "delete_files": 0,
+          "table_bytes": 223598725
+        }
+      ],
+      "icepack_before": {
+        "data_files": 56,
+        "table_bytes": 396772452,
+        "catalog_bytes": 79589376
+      },
+      "iceberg_before": {
+        "data_files": 202,
+        "delete_files": 0,
+        "table_bytes": 223598725
+      },
+      "window": {
+        "inserts": 110000,
+        "updates": 74000,
+        "deletes": 16000,
+        "kafka_value_bytes": 168083669
+      },
+      "icepack": {
+        "exit_code": 0,
+        "seconds": 21.980419874191284,
+        "cpu_seconds": 19.554365,
+        "peak_memory_bytes": 1073745920,
+        "oom_kills": 0,
+        "disk_read_bytes": 1943965696,
+        "disk_written_bytes": 2896777216,
+        "commits": 4,
+        "new_object_bytes": 1634302108
+      },
+      "icepack_after": {
+        "data_files": 56,
+        "table_bytes": 415548361,
+        "catalog_bytes": 83746816
+      },
+      "icepack_expired_bytes": 1615303898,
+      "sink": {
+        "seconds": 18.50056290626526,
+        "worker_start_seconds": 11.636184215545654,
+        "commits": 1,
+        "new_file_bytes": 20964235,
+        "cpu_seconds": 35.648382,
+        "peak_memory_bytes": 1073852416,
+        "oom_kills": 0,
+        "disk_read_bytes": 559620096,
+        "disk_written_bytes": 23855104
+      },
+      "iceberg_after_sink": {
+        "data_files": 258,
+        "delete_files": 112,
+        "table_bytes": 244352049
+      },
+      "compaction": [
+        {
+          "oom": false,
+          "procedure_seconds": 1.4519576170005166,
+          "expired_bytes": 244515861,
+          "expire_seconds": 0.04436923900084366,
+          "seconds": 2.3310089550004705,
+          "memory_bytes": 1073741824,
+          "cpu_seconds": 3.904804,
+          "peak_memory_bytes": 1073745920,
+          "oom_kills": 0,
+          "disk_read_bytes": 518643712,
+          "disk_written_bytes": 235294720,
+          "data_files": 258,
+          "delete_files": 0,
+          "table_bytes": 234598386
+        }
+      ],
+      "live_rows": 2094000,
+      "icepack_matches": true,
+      "iceberg_matches": true
+    },
+    {
+      "target_live_rows": 4000000,
+      "icepack_growth": {
+        "exit_code": 0,
+        "seconds": 61.01764440536499,
+        "cpu_seconds": 46.267775,
+        "peak_memory_bytes": 1073745920,
+        "oom_kills": 0,
+        "disk_read_bytes": 2865307648,
+        "disk_written_bytes": 2641915904,
+        "commits": 1,
+        "new_object_bytes": 793736171
+      },
+      "icepack_growth_expired_bytes": 415548361,
+      "sink_growth": {
+        "seconds": 56.63174271583557,
+        "worker_start_seconds": 11.698689460754395,
+        "commits": 8,
+        "new_file_bytes": 210607782,
+        "cpu_seconds": 96.157272,
+        "peak_memory_bytes": 1073872896,
+        "oom_kills": 0,
+        "disk_read_bytes": 561991680,
+        "disk_written_bytes": 216854528
+      },
+      "growth_compaction": [
+        {
+          "oom": true,
+          "seconds_until_killed": 88.538157426,
+          "memory_bytes": 1073741824,
+          "cpu_seconds": 256.5027,
+          "peak_memory_bytes": 1073741824,
+          "oom_kills": 1,
+          "disk_read_bytes": 168079679488,
+          "disk_written_bytes": 0
+        },
+        {
+          "oom": true,
+          "seconds_until_killed": 15.517627846000323,
+          "memory_bytes": 2147483648,
+          "cpu_seconds": 50.197161,
+          "peak_memory_bytes": 2147483648,
+          "oom_kills": 1,
+          "disk_read_bytes": 19261288448,
+          "disk_written_bytes": 0
+        },
+        {
+          "oom": false,
+          "procedure_seconds": 1.6594244300003993,
+          "expired_bytes": 444885666,
+          "expire_seconds": 0.08178729999963252,
+          "seconds": 2.434206013000221,
+          "memory_bytes": 4294967296,
+          "cpu_seconds": 6.07355,
+          "peak_memory_bytes": 4294967296,
+          "oom_kills": 0,
+          "disk_read_bytes": 611262464,
+          "disk_written_bytes": 448663552,
+          "data_files": 217,
+          "delete_files": 0,
+          "table_bytes": 448048873
+        }
+      ],
+      "icepack_before": {
+        "data_files": 56,
+        "table_bytes": 793680526,
+        "catalog_bytes": 163291136
+      },
+      "iceberg_before": {
+        "data_files": 217,
+        "delete_files": 0,
+        "table_bytes": 448048873
+      },
+      "window": {
+        "inserts": 110000,
+        "updates": 74000,
+        "deletes": 16000,
+        "kafka_value_bytes": 168656395
+      },
+      "icepack": {
+        "exit_code": 0,
+        "seconds": 35.60187077522278,
+        "cpu_seconds": 32.325739,
+        "peak_memory_bytes": 1073745920,
+        "oom_kills": 0,
+        "disk_read_bytes": 3867238400,
+        "disk_written_bytes": 5301424128,
+        "commits": 4,
+        "new_object_bytes": 3221468385
+      },
+      "icepack_after": {
+        "data_files": 56,
+        "table_bytes": 812344060,
+        "catalog_bytes": 167923712
+      },
+      "icepack_expired_bytes": 3202582164,
+      "sink": {
+        "seconds": 18.28812336921692,
+        "worker_start_seconds": 11.632241249084473,
+        "commits": 1,
+        "new_file_bytes": 20998041,
+        "cpu_seconds": 35.609214,
+        "peak_memory_bytes": 1073827840,
+        "oom_kills": 0,
+        "disk_read_bytes": 557948928,
+        "disk_written_bytes": 23937024
+      },
+      "iceberg_after_sink": {
+        "data_files": 273,
+        "delete_files": 112,
+        "table_bytes": 468824276
+      },
+      "compaction": [
+        {
+          "oom": true,
+          "seconds_until_killed": 4.514040746000319,
+          "memory_bytes": 1073741824,
+          "cpu_seconds": 10.027445,
+          "peak_memory_bytes": 1073741824,
+          "oom_kills": 1,
+          "disk_read_bytes": 4316786688,
+          "disk_written_bytes": 136491008
+        },
+        {
+          "oom": false,
+          "procedure_seconds": 1.7085246279993953,
+          "expired_bytes": 604869677,
+          "expire_seconds": 0.06237323400000605,
+          "seconds": 2.4566668379993644,
+          "memory_bytes": 2147483648,
+          "cpu_seconds": 6.40614,
+          "peak_memory_bytes": 2147483648,
+          "oom_kills": 0,
+          "disk_read_bytes": 636833792,
+          "disk_written_bytes": 459816960,
+          "data_files": 273,
+          "delete_files": 0,
+          "table_bytes": 459069051
+        }
+      ],
+      "live_rows": 4094000,
+      "icepack_matches": true,
+      "iceberg_matches": true
+    },
+    {
+      "target_live_rows": 8000000,
+      "icepack_growth": {
+        "exit_code": 0,
+        "seconds": 515.588876247406,
+        "cpu_seconds": 123.517463,
+        "peak_memory_bytes": 1074810880,
+        "oom_kills": 0,
+        "disk_read_bytes": 34546659328,
+        "disk_written_bytes": 5531709440,
+        "commits": 1,
+        "new_object_bytes": 1587127685
+      },
+      "icepack_growth_expired_bytes": 812344060,
+      "sink_growth": {
+        "seconds": 96.57194256782532,
+        "worker_start_seconds": 11.145819664001465,
+        "commits": 15,
+        "new_file_bytes": 432115387,
+        "cpu_seconds": 161.501885,
+        "peak_memory_bytes": 1073856512,
+        "oom_kills": 0,
+        "disk_read_bytes": 566050816,
+        "disk_written_bytes": 444563456
+      },
+      "growth_compaction": [
+        {
+          "oom": true,
+          "seconds_until_killed": 22.52240022099977,
+          "memory_bytes": 1073741824,
+          "cpu_seconds": 55.175682,
+          "peak_memory_bytes": 1073741824,
+          "oom_kills": 1,
+          "disk_read_bytes": 56350613504,
+          "disk_written_bytes": 0
+        },
+        {
+          "oom": true,
+          "seconds_until_killed": 10.519053969999732,
+          "memory_bytes": 2147483648,
+          "cpu_seconds": 31.914297,
+          "peak_memory_bytes": 2147483648,
+          "oom_kills": 1,
+          "disk_read_bytes": 8611319808,
+          "disk_written_bytes": 0
+        },
+        {
+          "oom": true,
+          "seconds_until_killed": 39.521723908999775,
+          "memory_bytes": 4294967296,
+          "cpu_seconds": 122.908701,
+          "peak_memory_bytes": 4294967296,
+          "oom_kills": 1,
+          "disk_read_bytes": 63958986752,
+          "disk_written_bytes": 0
+        },
+        {
+          "oom": false,
+          "procedure_seconds": 3.3156820659987716,
+          "expired_bytes": 890346460,
+          "expire_seconds": 0.14174999200076854,
+          "seconds": 4.089916815999459,
+          "memory_bytes": 8589934592,
+          "cpu_seconds": 11.764945,
+          "peak_memory_bytes": 7204831232,
+          "oom_kills": 0,
+          "disk_read_bytes": 1056518144,
+          "disk_written_bytes": 897462272,
+          "data_files": 224,
+          "delete_files": 0,
+          "table_bytes": 896831971
+        }
+      ],
+      "icepack_before": {
+        "data_files": 56,
+        "table_bytes": 1587071981,
+        "catalog_bytes": 332894208
+      },
+      "iceberg_before": {
+        "data_files": 224,
+        "delete_files": 0,
+        "table_bytes": 896831971
+      },
+      "window": {
+        "inserts": 110000,
+        "updates": 74000,
+        "deletes": 16000,
+        "kafka_value_bytes": 168813536
+      },
+      "icepack": {
+        "exit_code": 0,
+        "seconds": 65.94607949256897,
+        "cpu_seconds": 56.696481,
+        "peak_memory_bytes": 1073745920,
+        "oom_kills": 0,
+        "disk_read_bytes": 7776112640,
+        "disk_written_bytes": 9048711168,
+        "commits": 4,
+        "new_object_bytes": 6395426496
+      },
+      "icepack_after": {
+        "data_files": 56,
+        "table_bytes": 1605728064,
+        "catalog_bytes": 337420288
+      },
+      "icepack_expired_bytes": 6376547607,
+      "sink": {
+        "seconds": 18.00066590309143,
+        "worker_start_seconds": 11.17125678062439,
+        "commits": 1,
+        "new_file_bytes": 21109073,
+        "cpu_seconds": 35.874824,
+        "peak_memory_bytes": 1073872896,
+        "oom_kills": 0,
+        "disk_read_bytes": 556990464,
+        "disk_written_bytes": 24059904
+      },
+      "iceberg_after_sink": {
+        "data_files": 280,
+        "delete_files": 112,
+        "table_bytes": 917697915
+      },
+      "compaction": [
+        {
+          "oom": true,
+          "seconds_until_killed": 13.515902626000752,
+          "memory_bytes": 1073741824,
+          "cpu_seconds": 32.58767,
+          "peak_memory_bytes": 1073741824,
+          "oom_kills": 1,
+          "disk_read_bytes": 29969768448,
+          "disk_written_bytes": 104747008
+        },
+        {
+          "oom": false,
+          "procedure_seconds": 17.751095661000363,
+          "expired_bytes": 1022252487,
+          "expire_seconds": 0.06302286299978732,
+          "seconds": 18.554822875001264,
+          "memory_bytes": 2147483648,
+          "cpu_seconds": 43.089391,
+          "peak_memory_bytes": 2147483648,
+          "oom_kills": 0,
+          "disk_read_bytes": 30547800064,
+          "disk_written_bytes": 908972032,
+          "data_files": 280,
+          "delete_files": 0,
+          "table_bytes": 908140412
+        }
+      ],
+      "live_rows": 8094000,
+      "icepack_matches": true,
+      "iceberg_matches": true
+    }
+  ]
+}

@@ -73,7 +73,8 @@ flowchart TD
     Source["CDC: NDJSON, Kafka, or generator"] --> Arrow["Bounded Arrow batches"]
     Arrow --> Stage["SQLite staging: latest change per key"]
     Stage --> State["Check committed state and tombstones"]
-    State --> Files["Write and sync Parquet and manifests"]
+    State --> Merge["DuckDB: merge unchanged rows from the old Parquet"]
+    Merge --> Files["Write and sync Parquet and manifests"]
     Files --> Publish["SQLite transaction: publish snapshot, state, and offset"]
 ```
 
@@ -92,6 +93,12 @@ What it guarantees:
   transaction then publishes the snapshot, key state, and offset. A crash
   before that leaves the previous snapshot readable. If another writer got
   there first, the writer rechecks its changes against the new state.
+
+How a copy-on-write commit rebuilds a partition: an embedded DuckDB, capped at
+256 MB and spilling to `merge.tmp/` in the warehouse, scans the partition's
+current Parquet files and drops the keys the commit changes. Those rows are
+merged in key order with the commit's new rows. The SQLite catalog holds each
+key's sequence, partition and tombstone, not a copy of the row.
 
 How the files are laid out:
 
@@ -297,57 +304,98 @@ last commit; compaction's includes Spark start and snapshot expiry.
 | Stage | 2,094,000 rows | 4,094,000 rows | 8,094,000 rows |
 | --- | ---: | ---: | ---: |
 | Window input, Kafka JSON (MB) | 168 | 169 | 169 |
-| icepack table + SQLite catalog before the window (GB) | 0.40 + 0.84 | 0.79 + 1.71 | 1.59 + 3.44 |
+| icepack table + SQLite catalog before the window (GB) | 0.40 + 0.08 | 0.79 + 0.16 | 1.59 + 0.33 |
 | Iceberg table before the window (GB) | 0.22 | 0.44 | 0.87 |
-| **icepack** time (s) | 110 | 793 | 2,161 |
-| icepack CPU (core-s) | 44 | 127 | 300 |
-| icepack disk read (GB) | 7.28 | 41.33 | 91.58 |
-| icepack disk written (GB) | 4.88 | 7.12 | 10.55 |
-| icepack bytes written per input byte | 29.1 | 42.2 | 62.5 |
-| **Sink** time (s) | 22 | 26 | 22 |
-| Sink CPU (core-s) | 41 | 49 | 40 |
-| Sink disk written (MB) | 25 | 27 | 25 |
-| Sink data / delete files after the window | 168 / 179 | 224 / 275 | 168 / 173 |
-| **Compaction** under 1 GiB | completed | completed | killed for memory |
-| Compaction memory cap that completed (GiB) | 1 | 1 | 2 |
-| Compaction wall time incl. Spark start (s) | 21 | 24 | 29 |
-| Compaction CPU (core-s) | 58 | 61 | 88 |
-| Compaction disk read (GB) | 0.50 | 0.78 | 1.16 |
+| **icepack** time (s) | 25 | 40 | 66 |
+| icepack CPU (core-s) | 22 | 37 | 56 |
+| icepack disk read (GB) | 1.95 | 3.87 | 7.77 |
+| icepack disk written (GB) | 2.79 | 5.24 | 9.05 |
+| icepack bytes written per input byte | 16.6 | 31.1 | 53.6 |
+| **Sink** time (s) | 24 | 23 | 22 |
+| Sink CPU (core-s) | 48 | 43 | 38 |
+| Sink disk written (MB) | 25 | 25 | 25 |
+| Sink data / delete files after the window | 168 / 224 | 168 / 198 | 168 / 183 |
+| **Spark compaction** under 1 GiB | completed | killed for memory | killed for memory |
+| Compaction memory cap that completed (GiB) | 1 | 2 | 2 |
+| Compaction wall time incl. Spark start (s) | 28 | 24 | 25 |
+| Compaction CPU (core-s) | 74 | 66 | 76 |
+| Compaction disk read (GB) | 0.51 | 0.71 | 1.16 |
 | Compaction disk written (GB) | 0.28 | 0.50 | 0.94 |
 | Sink + compaction bytes written per input byte | 1.8 | 3.1 | 5.7 |
 | Both tables equal to Postgres | yes | yes | yes |
 
-- **icepack slows down sharply once its state outgrows the cap.** The same
-  200,000-change window took 110 s, 793 s and 2,161 s as icepack's table plus
-  its SQLite catalog grew from 1.2 to 2.5 to 5.0 GB (1.2, 2.4 and 4.9 times
-  the cap). Disk reads went from 7 to 41 to 92 GB for about 169 MB of input,
-  and bytes written per input byte from 29 to 42 to 62: icepack rewrites the
-  data files each commit touches, so its writes grow with the table.
+The same run before copy-on-write commits merged through DuckDB, when the
+SQLite catalog kept a JSON copy of every live row and rebuilt partitions from
+it:
+
+| icepack, same window | 2,094,000 rows | 4,094,000 rows | 8,094,000 rows |
+| --- | ---: | ---: | ---: |
+| Time (s), before → after | 110 → 25 | 793 → 40 | 2,161 → 66 |
+| CPU (core-s) | 44 → 22 | 127 → 37 | 300 → 56 |
+| Disk read (GB) | 7.28 → 1.95 | 41.33 → 3.87 | 91.58 → 7.77 |
+| Disk written (GB) | 4.88 → 2.79 | 7.12 → 5.24 | 10.55 → 9.05 |
+| SQLite catalog before the window (GB) | 0.84 → 0.08 | 1.71 → 0.16 | 3.44 → 0.33 |
+
+- **The catalog was most of icepack's state past the cap.** With row copies in
+  SQLite, icepack's table plus catalog grew to 5.0 GB at 8.1 M rows and the
+  window took 2,161 s while reading 92 GB from disk. Reading unchanged rows from
+  the Parquet files instead cut the catalog by about 10x, the window to 66 s
+  (33x faster) and disk reads to 7.8 GB. The window's time still grows with
+  the table, from 25 to 40 to 66 s.
+- **icepack still writes far more than the sink.** It rewrites the data files
+  each commit touches, so it wrote 2.8, 5.2 and 9.1 GB, 17 to 54 bytes per
+  input byte, against the sink's 25 MB per window.
 - **The sink's ingest cost does not depend on table size.** It appends: about
-  22–26 s and 25–27 MB written per window at every stage.
+  22–24 s and 25 MB written per window at every stage.
 - **The deferred work lands on compaction, which grows with the table.**
   `rewrite-all` rewrites the whole table, so a compaction wrote 0.28, 0.50 and
   0.94 GB at the three stages. Counting one compaction per window, the sink
-  wrote 1.8, 3.1 and 5.7 bytes per input byte, against icepack's 29 to 62.
-  I compacted after every window and did not measure less frequent
-  compaction.
-- **Compaction needs memory that ingest does not.** At the 8.1 M-row stage
-  (a 0.87 GB Iceberg table) Spark was killed for memory under the 1 GiB cap
-  both times it ran: once after 21 s, once after 406 s in which it read 1.5 TB
-  from disk while thrashing. Under 2 GiB it finished in 24–29 s and 74–88
-  core-seconds. The sink worker and icepack reached the cap but were never
-  killed.
+  wrote 1.8, 3.1 and 5.7 bytes per input byte, against icepack's 17 to 54.
+  At 8.1 M rows, sink plus compaction took 47 s against icepack's 66 s. I
+  compacted after every window and did not measure less frequent compaction.
+- **Compaction needs memory that ingest does not.** Spark was killed for
+  memory under the 1 GiB cap at the 4.1 M and 8.1 M stages (after 278 s and
+  34 s) and finished under 2 GiB in 24–25 s. In the earlier run it passed at
+  4.1 M rows, so the 4.1 M stage sits near the limit. icepack and the sink
+  worker reached the cap but were never killed.
 - **Scope.** One run per stage on the same 4-vCPU VM and local disk; the cap,
-  not the VM's 16 GB, sets the memory. The 2.1 M and 4.1 M stages ran in one
-  process, the 8.1 M stage in a resumed one (`--resume`) after the first
-  attempt stopped at the compaction that ran out of memory; its growth step
-  timings are not in the results file.
+  not the VM's 16 GB, sets the memory. The before column is the previous run
+  of this benchmark on the same VM.
 
-To reproduce it (about two hours; it needs passwordless `sudo` to create the
+The same benchmark with Sail ([LakeSail](https://github.com/lakehq/sail),
+`pysail` 0.7.3) compacting instead of Spark, run with
+`--compactor sail` under the same cap:
+
+| Sail compaction | 2,094,000 rows | 4,094,000 rows | 8,094,000 rows |
+| --- | ---: | ---: | ---: |
+| Under 1 GiB | completed | killed for memory | killed for memory |
+| Memory cap that completed (GiB) | 1 | 2 | 2 |
+| Wall time incl. server start (s), Sail vs Spark | 2.3 vs 28 | 2.5 vs 24 | 18.6 vs 25 |
+| CPU (core-s), Sail vs Spark | 3.9 vs 74 | 6.4 vs 66 | 43 vs 76 |
+| Disk written (GB), Sail vs Spark | 0.24 vs 0.28 | 0.46 vs 0.50 | 0.91 vs 0.94 |
+| Disk read (GB), Sail vs Spark | 0.52 vs 0.51 | 0.64 vs 0.71 | 30.5 vs 1.16 |
+| Data files after compaction, Sail vs Spark | 258 vs 56 | 273 vs 56 | 280 vs 56 |
+| Sink + compaction bytes written per input byte | 1.5 | 2.9 | 5.5 |
+| Both tables equal to Postgres | yes | yes | yes |
+
+- **Sail was faster, not leaner.** It finished each compaction in 2–19 s
+  against Spark's 24–28 s, mostly because there is no JVM to start, and it
+  needed the same memory: 1 GiB at 2.1 M rows, 2 GiB past that. At 8.1 M rows
+  under 2 GiB it read 30.5 GB from disk, which I take to be spill; I did not
+  confirm that.
+- **It is not the same procedure.** Sail 0.7.3's `rewrite_data_files` refuses
+  tables with delete files, and `rewrite_position_delete_files` and
+  `expire_snapshots` are not implemented. The benchmark rewrites the table
+  with `INSERT OVERWRITE t SELECT * FROM t`, which applies the deletes, and
+  removes files the current snapshot no longer references itself. The result
+  has 5x as many data files as Spark's `rewrite-all`.
+
+To reproduce it (about an hour; it needs passwordless `sudo` to create the
 cgroup and drop the page cache):
 
 ```sh
 bench/work/venv/bin/python bench/growth.py   # writes bench/results/growth.json
+bench/work/venv/bin/python bench/growth.py --compactor sail --out bench/results/growth-sail.json
 ```
 
 `--stages 20000,40000 --window 10000` is a quick pass, and `--memory-mb`
