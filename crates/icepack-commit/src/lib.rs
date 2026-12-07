@@ -9,7 +9,8 @@ pub use gc::orphans;
 pub use query::Scan;
 mod model;
 mod rewrite;
-pub use model::{Manifest, ManifestRef, Mode, Snapshot, Spec, load, object_path};
+pub use model::{Manifest, ManifestRef, Mode, Snapshot, Spec};
+use model::{load, object_path};
 
 use anyhow::{Result, ensure};
 use arrow_array::RecordBatch;
