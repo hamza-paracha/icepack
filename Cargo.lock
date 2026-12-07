@@ -615,6 +615,7 @@ dependencies = [
  "criterion",
  "icepack-commit",
  "icepack-compact",
+ "icepack-iceberg",
  "icepack-ingest",
  "icepack-memory",
  "icepack-state",
@@ -653,6 +654,19 @@ dependencies = [
  "parquet",
  "serde",
  "tempfile",
+]
+
+[[package]]
+name = "icepack-iceberg"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "icepack-commit",
+ "icepack-compact",
+ "parquet",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
