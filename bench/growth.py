@@ -51,6 +51,23 @@ class Workload:
         self.next_id = [0] * shops
         self.changes = 0
 
+    @classmethod
+    def from_postgres(cls, shops, seed, note_bytes):
+        """Rebuilds the key state of an interrupted run from the table itself."""
+        workload = cls(shops, seed, note_bytes)
+        with psycopg.connect(POSTGRES) as pg:
+            live = {(shop << 32) + id_ for shop, id_ in
+                    pg.execute("SELECT shop_id, id FROM payments")}
+        for key in live:
+            shop, id_ = divmod(key, 1 << 32)
+            workload.next_id[shop] = max(workload.next_id[shop], id_ + 1)
+        workload.live.extend(sorted(live))
+        workload.dead.extend(k for shop in range(shops) for k in
+                             range(shop << 32, (shop << 32) + workload.next_id[shop])
+                             if k not in live)
+        workload.changes = topic_end()
+        return workload
+
     def row(self, key):
         shop, id_ = divmod(key, 1 << 32)
         note = None if self.rng.random() < 0.3 else self.rng.randbytes(self.note_bytes // 2).hex()
@@ -272,21 +289,40 @@ def sink_catch_up(name, written, first, commit_ms):
     }
 
 
-def compact(name):
-    """Compacts the sink table with Spark under the cap, then expires old snapshots."""
+def compact(name, memory_mb):
+    """Compacts the sink table with Spark under `memory_mb`, then expires old snapshots.
+    A run the kernel kills for memory is returned with `"oom": true`."""
     drop_caches()
-    compose("up", "--detach", "--force-recreate", "--wait", "compact")
+    saved = {k: os.environ[k] for k in ("GROWTH_MEMORY", "GROWTH_SPARK_HEAP")}
+    os.environ.update(GROWTH_MEMORY=f"{memory_mb}m", GROWTH_SPARK_HEAP=f"{memory_mb * 5 // 8}m")
+    try:
+        compose("up", "--detach", "--force-recreate", "--wait", "compact")
+    finally:
+        os.environ.update(saved)
     group = container_cgroup("compact")
+    started = time.monotonic()
     process = subprocess.run(
         ["docker", "compose", "exec", "-T", "compact", "python3", "/opt/compact.py",
          f"bench.{name}", "--expire"],
         cwd=BENCH, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    stats = cgroup_stats(group)
+    stats = {"memory_bytes": memory_mb << 20, **cgroup_stats(group)}
     compose("rm", "--stop", "--force", "compact")
     if process.returncode:
-        raise SystemExit(f"compaction failed under the cap: {stats}\n{process.stdout[-3000:]}")
+        if not stats["oom_kills"]:
+            raise SystemExit(f"compaction failed: {stats}\n{process.stdout[-3000:]}")
+        log(f"compaction killed for memory after {time.monotonic() - started:.0f} s")
+        return {"oom": True, "seconds_until_killed": time.monotonic() - started, **stats}
     result = json.loads(process.stdout.strip().splitlines()[-1])
-    return {**result, **stats, **iceberg_layout(name)}
+    return {"oom": False, **result, **stats, **iceberg_layout(name)}
+
+
+def compact_with_retry(name, memory_mb):
+    """Compacts under the cap and, if that runs out of memory, again under twice the cap."""
+    attempts = [compact(name, memory_mb)]
+    if attempts[0]["oom"]:
+        log(f"retrying the compaction under {memory_mb * 2} MiB")
+        attempts.append(compact(name, memory_mb * 2))
+    return attempts
 
 
 # --- checks ------------------------------------------------------------------
@@ -309,7 +345,7 @@ def duck_aggregate(relation):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stages", default="2000000,4000000,8000000,16000000",
+    parser.add_argument("--stages", default="2000000,4000000,8000000",
                         help="live rows before each measured window")
     parser.add_argument("--window", type=int, default=200_000, help="changes per window")
     parser.add_argument("--memory-mb", type=int, default=1024)
@@ -320,6 +356,9 @@ def main():
     parser.add_argument("--commit-ms", type=int, default=5000)
     parser.add_argument("--commit-every", type=int, default=50_000)
     parser.add_argument("--out", type=Path, default=BENCH / "results" / "growth.json")
+    parser.add_argument("--resume", action="store_true",
+                        help="continue an interrupted run on the running stack, keeping the "
+                             "stages already in --out")
     args = parser.parse_args()
     memory = args.memory_mb << 20
     heap = args.memory_mb * 5 // 8
@@ -332,9 +371,12 @@ def main():
                    cwd=run.REPO, check=True)
     sudo("true")
 
-    run.start_stack()
-    workload = Workload(args.shops, args.seed, args.note_bytes)
     table = Icepack(binary, WORK / "icepack" / TABLE, args.commit_ms)
+    if args.resume:
+        workload = Workload.from_postgres(args.shops, args.seed, args.note_bytes)
+    else:
+        run.start_stack()
+        workload = Workload(args.shops, args.seed, args.note_bytes)
     results = {
         "settings": {**{k: v for k, v in vars(args).items() if k != "out"},
                      "memory_bytes": memory, "sink_heap_mb": heap, "spark_driver_mb": heap,
@@ -343,26 +385,32 @@ def main():
                         "memory_bytes": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")},
         "stages": [],
     }
-    sink_written = 0
+    if args.resume:
+        results["stages"] = json.loads(args.out.read_text())["stages"]
+    done = {stage["target_live_rows"] for stage in results["stages"]}
+    sink_written = len(workload.live) if args.resume else 0
 
     def caught_up_topic():
         return wait_for("Debezium", lambda: topic_end() >= workload.changes, timeout=3600)
 
     for target in map(int, args.stages.split(",")):
+        if target in done:
+            continue
         stage = {"target_live_rows": target}
         grow = max(0, target - len(workload.live))
         log(f"stage {target:,}: inserting {grow:,} rows")
-        workload.grow(grow)
-        caught_up_topic()
-        log("growing icepack")
-        # One commit per growth step: the measured window is what matters.
-        stage["icepack_growth"] = table.capped(grow, memory, 1 << 40, 86_400_000)
-        stage["icepack_growth_expired_bytes"] = table.expire()
-        log("growing the Iceberg sink")
-        stage["sink_growth"] = sink_catch_up(TABLE, grow, sink_written == 0, args.commit_ms)
-        sink_written += grow
+        if grow:
+            workload.grow(grow)
+            caught_up_topic()
+            log("growing icepack")
+            # One commit per growth step: the measured window is what matters.
+            stage["icepack_growth"] = table.capped(grow, memory, 1 << 40, 86_400_000)
+            stage["icepack_growth_expired_bytes"] = table.expire()
+            log("growing the Iceberg sink")
+            stage["sink_growth"] = sink_catch_up(TABLE, grow, sink_written == 0, args.commit_ms)
+            sink_written += grow
         log("compacting the grown Iceberg table")
-        stage["growth_compaction"] = compact(TABLE)
+        stage["growth_compaction"] = compact_with_retry(TABLE, args.memory_mb)
 
         stage["icepack_before"] = table.layout()
         stage["iceberg_before"] = iceberg_layout(TABLE)
@@ -381,7 +429,7 @@ def main():
         sink_written += written
         stage["iceberg_after_sink"] = iceberg_layout(TABLE)
         log("compacting the Iceberg table")
-        stage["compaction"] = compact(TABLE)
+        stage["compaction"] = compact_with_retry(TABLE, args.memory_mb)
 
         log("checking both tables against Postgres")
         expected = postgres_aggregate()
