@@ -202,6 +202,77 @@ bench/work/venv/bin/python bench/report.py   # renders bench/results/summary.png
 `--changes 300000 --runs 1` is a quick pass. Every number, including each
 kill, is in [`bench/results/results.json`](bench/results/results.json).
 
+## Fault injection
+
+[`bench/faults.py`](bench/faults.py) stops icepack at one chosen step of a
+commit while it consumes a real Kafka partition, then checks what readers see
+against an independent replay of the topic. A commit writes Parquet data,
+then manifests and the snapshot, then one SQLite transaction that moves the
+head, writes key state, and advances the Kafka offset. There is no separate
+Kafka offset commit: the offset lives in that transaction, and a restart
+seeks to it.
+
+The topic holds 60,000 Debezium changes plus 2,900 duplicates: every 2,000
+records the previous 100 are sent again, as a producer that lost its acks
+without idempotence would. icepack committed every 5,000 records. Each mode
+ran 28 scenarios on a fresh table:
+
+- **Kill at each step (18).** `ICEPACK_FAULT=<step>:<n>` aborts the process
+  the n-th time a commit reaches that step, three times per step: after a
+  partition's data files, after all manifests, after the snapshot, after the
+  head moves, after the offset and key state are written, and after the
+  transaction commits but before the writer is told (a lost acknowledgement).
+- **`fsync` fails with EIO (8).** `strace` fails the n-th `fsync` at eight
+  points spread over the run.
+- **Broker (2).** The broker is paused for 5 seconds, or restarted, during
+  ingest.
+
+After each fault the script checks the table against the replay at the
+committed offset, restarts the writer from its durable offset, and checks the
+final table, duplicate keys, and leftover files.
+
+| Result | Copy-on-write | Merge-on-read |
+| --- | ---: | ---: |
+| Scenarios where the table equalled the replay, before restart and at the end | 28 / 28 | 28 / 28 |
+| Kills before the catalog commit: offset and snapshot stayed at the previous commit | 15 / 15 | 15 / 15 |
+| Lost acknowledgements: commit visible after the crash, applied again on restart | 3 / 3, 0 | 3 / 3, 0 |
+| EIO during a commit: writer exited, previous snapshot kept, one orphan removed by `gc --apply` | 7 / 7 | 7 / 7 |
+| Broker pause or restart: ingest finished without a restart | 2 / 2 | 2 / 2 |
+| `fsync` calls in one clean run | 829 | 1,165 |
+
+The run found two problems, both fixed in the same change:
+
+- **A broker restart stopped ingest.** icepack exited with `AllBrokersDown`
+  instead of waiting for librdkafka to reconnect. The table was still correct
+  (offset 9,999 committed, nothing lost), but the process needed a restart.
+  It now waits through `AllBrokersDown` and broker transport failures; the
+  restart scenario finished in 14.3 seconds (copy-on-write) and 14.4
+  (merge-on-read).
+- **An EIO while creating the catalog left it out of WAL mode.** SQLite
+  retried the first write and kept the file in rollback-journal mode while
+  `PRAGMA journal_mode=WAL` had already answered `wal`. icepack now switches
+  again after creating the schema and refuses to start in any other mode.
+  An EIO on any of the first four `fsync` calls, all made while creating the
+  catalog, is absorbed by SQLite and the writer continues; in the matrix that
+  is the first EIO point, and its table still matched the replay.
+
+The same matrix runs in-process in [`tests/faults.rs`](tests/faults.rs) on
+every CI build: each of the six steps, in both modes, as a killed process, a
+returned error, and a retry by the same writer, 36 cases. A retry after a lost
+acknowledgement publishes nothing new.
+
+These are process crashes on a local file system, not power loss: data the
+kernel had accepted survives. One partition, one writer, the same VM as the
+benchmark above. To reproduce, with Kafka from `compose.yaml` running:
+
+```sh
+cargo build --locked --release --features kafka
+bench/work/venv/bin/python bench/faults.py --out cow.json
+bench/work/venv/bin/python bench/faults.py --skip-fill --mode mor --out mor.json
+```
+
+Every scenario is in [`bench/results/faults.json`](bench/results/faults.json).
+
 ## Benchmark: file layout
 
 ```sh
@@ -280,6 +351,7 @@ The all-features build includes Kafka and needs a C toolchain and CMake.
 | Another engine reads the same answer | [DuckDB transaction check](scripts/check-transactions.py) |
 | An Iceberg reader sees the same rows as icepack, now and at an older snapshot | [DuckDB Iceberg check](scripts/check-iceberg.py), in both write modes |
 | A killed writer leaves a table equal to a clean replay | [`bench/run.py`](bench/run.py) |
+| A crash, EIO, or lost acknowledgement at any commit step leaves a table equal to a replay | [Fault tests](tests/faults.rs), [`bench/faults.py`](bench/faults.py) with a real broker |
 
 ## License
 
