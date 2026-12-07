@@ -179,8 +179,8 @@ Read these numbers with care:
   after one Spark compaction (17.7 s, 49.7 core-seconds) the same queries took
   5 to 9 ms, level with icepack. icepack pays that cost on every commit
   instead. I compacted once, after ingest, at this size; compaction running
-  alongside ingest is measured in the next section, and I did not measure a
-  table larger than RAM.
+  alongside ingest is measured in the next section, and a table larger than
+  its memory in the one after.
 - **Memory** compares one icepack process with a whole Connect worker JVM,
   which idled at 502 MB in this run.
 - **Scope.** One 4-vCPU, 16 GB VM, one partition, local disk, warm page
@@ -267,6 +267,92 @@ bench/work/venv/bin/python bench/under_load.py  # writes bench/results/under_loa
 `--only icepack.live_readers` runs one scenario; `--changes 100000` is a
 quick pass. Every number is in
 [`bench/results/under_load.json`](bench/results/under_load.json).
+
+## Benchmark: growing past a memory cap
+
+[`bench/growth.py`](bench/growth.py) measures write amplification and
+compaction cost as both tables grow larger than the memory they are given.
+icepack, the sink's Connect worker and the Spark compaction each run in their
+own cgroup capped at 1 GiB with no swap
+([`bench/growth.compose.yaml`](bench/growth.compose.yaml)); the cap counts
+page cache, so neither side can keep its table cached in the VM's 16 GB.
+The JVM heaps get 640 MiB of it (1,280 MiB under a doubled cap).
+
+The driver grows the Postgres table in stages with `COPY` (256-byte notes,
+64 shops), lets each side ingest the growth, and compacts the Iceberg table.
+Then, at each stage, it commits one window of 200,000 changes (55% inserts,
+37% updates, 8% deletes, about 168 MB of Debezium JSON) and measures each
+side catching up from it: icepack committing every 50,000 changes, the sink
+every five seconds, then one Spark compaction of the sink's table
+(`rewrite_data_files` with `rewrite-all`, `rewrite_position_delete_files`,
+then `expire_snapshots` keeping the newest). Bytes read and written are the
+cgroup's `io.stat` counters with the page cache dropped first, so they count
+what reached the disk, including the JVMs reading their jars. After every
+stage both tables are compared with Postgres by row count, distinct keys and
+column sums. If a compaction is killed for memory, the driver records it and
+runs it again under twice the cap. icepack's time includes process start;
+the sink's runs from the worker being ready (11–12 s after start) to its
+last commit; compaction's includes Spark start and snapshot expiry.
+
+| Stage | 2,094,000 rows | 4,094,000 rows | 8,094,000 rows |
+| --- | ---: | ---: | ---: |
+| Window input, Kafka JSON (MB) | 168 | 169 | 169 |
+| icepack table + SQLite catalog before the window (GB) | 0.40 + 0.84 | 0.79 + 1.71 | 1.59 + 3.44 |
+| Iceberg table before the window (GB) | 0.22 | 0.44 | 0.87 |
+| **icepack** time (s) | 110 | 793 | 2,161 |
+| icepack CPU (core-s) | 44 | 127 | 300 |
+| icepack disk read (GB) | 7.28 | 41.33 | 91.58 |
+| icepack disk written (GB) | 4.88 | 7.12 | 10.55 |
+| icepack bytes written per input byte | 29.1 | 42.2 | 62.5 |
+| **Sink** time (s) | 22 | 26 | 22 |
+| Sink CPU (core-s) | 41 | 49 | 40 |
+| Sink disk written (MB) | 25 | 27 | 25 |
+| Sink data / delete files after the window | 168 / 179 | 224 / 275 | 168 / 173 |
+| **Compaction** under 1 GiB | completed | completed | killed for memory |
+| Compaction memory cap that completed (GiB) | 1 | 1 | 2 |
+| Compaction wall time incl. Spark start (s) | 21 | 24 | 29 |
+| Compaction CPU (core-s) | 58 | 61 | 88 |
+| Compaction disk read (GB) | 0.50 | 0.78 | 1.16 |
+| Compaction disk written (GB) | 0.28 | 0.50 | 0.94 |
+| Sink + compaction bytes written per input byte | 1.8 | 3.1 | 5.7 |
+| Both tables equal to Postgres | yes | yes | yes |
+
+- **icepack slows down sharply once its state outgrows the cap.** The same
+  200,000-change window took 110 s, 793 s and 2,161 s as icepack's table plus
+  its SQLite catalog grew from 1.2 to 2.5 to 5.0 GB (1.2, 2.4 and 4.9 times
+  the cap). Disk reads went from 7 to 41 to 92 GB for about 169 MB of input,
+  and bytes written per input byte from 29 to 42 to 62: icepack rewrites the
+  data files each commit touches, so its writes grow with the table.
+- **The sink's ingest cost does not depend on table size.** It appends: about
+  22–26 s and 25–27 MB written per window at every stage.
+- **The deferred work lands on compaction, which grows with the table.**
+  `rewrite-all` rewrites the whole table, so a compaction wrote 0.28, 0.50 and
+  0.94 GB at the three stages. Counting one compaction per window, the sink
+  wrote 1.8, 3.1 and 5.7 bytes per input byte, against icepack's 29 to 62.
+  I compacted after every window and did not measure less frequent
+  compaction.
+- **Compaction needs memory that ingest does not.** At the 8.1 M-row stage
+  (a 0.87 GB Iceberg table) Spark was killed for memory under the 1 GiB cap
+  both times it ran: once after 21 s, once after 406 s in which it read 1.5 TB
+  from disk while thrashing. Under 2 GiB it finished in 24–29 s and 74–88
+  core-seconds. The sink worker and icepack reached the cap but were never
+  killed.
+- **Scope.** One run per stage on the same 4-vCPU VM and local disk; the cap,
+  not the VM's 16 GB, sets the memory. The 2.1 M and 4.1 M stages ran in one
+  process, the 8.1 M stage in a resumed one (`--resume`) after the first
+  attempt stopped at the compaction that ran out of memory; its growth step
+  timings are not in the results file.
+
+To reproduce it (about two hours; it needs passwordless `sudo` to create the
+cgroup and drop the page cache):
+
+```sh
+bench/work/venv/bin/python bench/growth.py   # writes bench/results/growth.json
+```
+
+`--stages 20000,40000 --window 10000` is a quick pass, and `--memory-mb`
+changes the cap. Every number is in
+[`bench/results/growth.json`](bench/results/growth.json).
 
 ## Fault injection
 
