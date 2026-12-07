@@ -2,7 +2,8 @@
 
 mod metadata;
 mod scan;
-pub use metadata::{Bound, Bounds, Content, DataFile, bounds};
+use metadata::{Bound, bounds};
+pub use metadata::{Bounds, Content, DataFile};
 pub use scan::Change;
 
 use anyhow::{Result, ensure};

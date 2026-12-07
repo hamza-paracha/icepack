@@ -50,7 +50,7 @@ impl ChunkReader for Meter {
 
 pub enum Change {
     Row(Event),
-    Remove(i64, i64),
+    Remove(i64),
 }
 
 impl DataFile {
@@ -129,7 +129,7 @@ impl DataFile {
                         .ok_or_else(|| anyhow::anyhow!("invalid id"))?;
                     for i in 0..batch.num_rows() {
                         if a.value(i) == shop {
-                            f(Change::Remove(shop, b.value(i)))?;
+                            f(Change::Remove(b.value(i)))?;
                         }
                     }
                 }

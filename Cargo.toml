@@ -53,8 +53,8 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt"] }
 libc = "0.2"
 
 [dev-dependencies]
-criterion = "0.8"
-proptest = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+proptest = { version = "1", default-features = false, features = ["std", "timeout"] }
 
 [[bench]]
 name = "pipeline"
