@@ -1,0 +1,13 @@
+# Overlay for growth.py: the Iceberg sink worker and the Spark compaction get the
+# same memory limit as the icepack process (page cache included, no swap).
+services:
+  sink:
+    mem_limit: ${GROWTH_MEMORY:-1g}
+    memswap_limit: ${GROWTH_MEMORY:-1g}
+    environment:
+      HEAP_OPTS: ${GROWTH_SINK_HEAP:--Xms256m -Xmx640m}
+  compact:
+    mem_limit: ${GROWTH_MEMORY:-1g}
+    memswap_limit: ${GROWTH_MEMORY:-1g}
+    environment:
+      SPARK_DRIVER_MEMORY: ${GROWTH_SPARK_HEAP:-640m}
