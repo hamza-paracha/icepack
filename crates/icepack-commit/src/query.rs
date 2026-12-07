@@ -16,6 +16,19 @@ pub struct Scan {
     pub read_amplification: Option<f64>,
 }
 
+impl Scan {
+    pub fn record_rows(&mut self, rows: &[Event]) -> Result<()> {
+        self.returned_ndjson_bytes = 0;
+        for event in rows {
+            self.returned_ndjson_bytes += serde_json::to_vec(event)?.len() + 1;
+        }
+        self.live_rows = rows.len();
+        self.read_amplification = (self.returned_ndjson_bytes > 0)
+            .then(|| self.parquet_bytes_read as f64 / self.returned_ndjson_bytes as f64);
+        Ok(())
+    }
+}
+
 impl Catalog {
     pub fn scan(&self, snapshot: &Snapshot, shop: i64) -> Result<(Scan, Vec<Event>)> {
         ensure!(shop >= 0, "negative shop_id");
@@ -46,7 +59,7 @@ impl Catalog {
                     Change::Row(e) => {
                         live.insert(e.id, e);
                     }
-                    Change::Remove(_, id) => {
+                    Change::Remove(id) => {
                         live.remove(&id);
                     }
                 }
@@ -54,12 +67,7 @@ impl Catalog {
             })?;
         }
         let rows: Vec<_> = live.into_values().collect();
-        for e in &rows {
-            report.returned_ndjson_bytes += serde_json::to_vec(e)?.len() + 1;
-        }
-        report.live_rows = rows.len();
-        report.read_amplification = (report.returned_ndjson_bytes > 0)
-            .then(|| report.parquet_bytes_read as f64 / report.returned_ndjson_bytes as f64);
+        report.record_rows(&rows)?;
         Ok((report, rows))
     }
 

@@ -63,15 +63,12 @@ fn measure_baseline(
         scan.files_opened += 1;
         scan.parquet_bytes_read += f.scan(&root.join(&f.path), SHOP, |c| {
             if let Change::Row(e) = c {
-                scan.returned_ndjson_bytes += serde_json::to_vec(&e)?.len() + 1;
                 rows.push(e);
             }
             Ok(())
         })?;
     }
-    scan.live_rows = rows.len();
-    scan.read_amplification = (scan.returned_ndjson_bytes > 0)
-        .then(|| scan.parquet_bytes_read as f64 / scan.returned_ndjson_bytes as f64);
+    scan.record_rows(&rows)?;
     let scan_seconds = start.elapsed().as_secs_f64();
     Ok((
         Measurement {
