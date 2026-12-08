@@ -16,6 +16,7 @@ pub struct Frames<R> {
     buffer: Vec<u8>,
     line: u64,
     previous: i64,
+    debezium: bool,
 }
 
 impl<R: AsyncBufRead + Unpin> Frames<R> {
@@ -25,17 +26,24 @@ impl<R: AsyncBufRead + Unpin> Frames<R> {
             buffer: Vec::new(),
             line: 0,
             previous: -1,
+            debezium: false,
         }
     }
 
-    pub async fn next(&mut self) -> Result<Option<Delivery>> {
-        use anyhow::Context;
+    pub fn debezium(reader: R) -> Self {
+        Self {
+            debezium: true,
+            ..Self::new(reader)
+        }
+    }
+
+    async fn read_frame(&mut self) -> Result<bool> {
         self.buffer.clear();
         loop {
             let chunk = self.reader.fill_buf().await?;
             if chunk.is_empty() {
                 if self.buffer.is_empty() {
-                    return Ok(None);
+                    return Ok(false);
                 }
                 break;
             }
@@ -53,19 +61,39 @@ impl<R: AsyncBufRead + Unpin> Frames<R> {
             }
         }
         self.line += 1;
-        let frame: Delivery = serde_json::from_slice(&self.buffer)
-            .with_context(|| format!("invalid CDC envelope at line {}", self.line))?;
-        ensure!(
-            frame.offset > self.previous,
-            "offset regression at line {}",
-            self.line
-        );
-        frame
-            .event
-            .validate()
-            .with_context(|| format!("invalid row at line {}", self.line))?;
-        self.previous = frame.offset;
-        Ok(Some(frame))
+        Ok(true)
+    }
+
+    pub async fn next(&mut self) -> Result<Option<Delivery>> {
+        use anyhow::Context;
+        while self.read_frame().await? {
+            if self.debezium {
+                // The delete envelope carries the row. A Kafka null tombstone
+                // has no row, but its line still occupies an archive offset.
+                if self.buffer.trim_ascii() == b"null" {
+                    continue;
+                }
+                return Ok(Some(Delivery {
+                    offset: i64::try_from(self.line - 1)?,
+                    event: debezium::decode(&self.buffer)
+                        .with_context(|| format!("invalid Debezium row at line {}", self.line))?,
+                }));
+            }
+            let frame: Delivery = serde_json::from_slice(&self.buffer)
+                .with_context(|| format!("invalid CDC envelope at line {}", self.line))?;
+            ensure!(
+                frame.offset > self.previous,
+                "offset regression at line {}",
+                self.line
+            );
+            frame
+                .event
+                .validate()
+                .with_context(|| format!("invalid row at line {}", self.line))?;
+            self.previous = frame.offset;
+            return Ok(Some(frame));
+        }
+        Ok(None)
     }
 }
 

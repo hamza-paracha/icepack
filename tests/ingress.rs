@@ -2,6 +2,7 @@ use icepack::{Pipeline, Settings};
 use icepack_commit::{Catalog, Mode, Spec};
 use icepack_ingest::{Frames, MAX_FRAME, Simulation};
 use icepack_memory::{Budget, FIXED_BYTES, ROW_BYTES};
+use serde_json::json;
 use tokio::io::BufReader;
 
 fn sim() -> Simulation {
@@ -41,6 +42,26 @@ async fn framed_input_enforces_size_order_and_source_schema() {
     let mut f = Frames::new(BufReader::with_capacity(5, first.as_bytes()));
     assert!(f.next().await.unwrap().is_some());
     assert!(f.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn debezium_archive_preserves_order_and_skips_null_tombstones() {
+    let row = json!({
+        "shop_id": 3, "id": 9, "day": 20000, "amount": 5000000000_i64,
+        "status": "settled", "currency": "CAD", "note": null
+    });
+    let insert = json!({"before": null, "after": row, "source": {"lsn": 7}, "op": "r"});
+    let delete = json!({"before": row, "after": null, "source": {"lsn": 9}, "op": "d"});
+    let input = format!("{insert}\n  null \r\n{delete}\nnull");
+    let mut frames = Frames::debezium(BufReader::with_capacity(5, input.as_bytes()));
+    let first = frames.next().await.unwrap().unwrap();
+    let second = frames.next().await.unwrap().unwrap();
+    assert_eq!(first.offset, 0);
+    assert_eq!(second.offset, 2);
+    assert_eq!(first.event.op, icepack_state::Op::Insert);
+    assert_eq!(second.event.op, icepack_state::Op::Delete);
+    assert!(second.event.seq > first.event.seq);
+    assert!(frames.next().await.unwrap().is_none());
 }
 
 #[test]

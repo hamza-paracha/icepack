@@ -66,6 +66,43 @@ docker compose down
 It publishes an insert and an update, runs the CLI twice, and checks that the
 second run resumes at the next offset and publishes the updated row.
 
+### Verify a captured workload
+
+The published performance benchmarks use generated workloads. To verify an
+independent capture, export the schemaless Debezium values from one ordered
+partition, including its initial snapshot, as one JSON value per line.
+Represent Kafka null tombstones as `null`. The decoder expects the supported
+`payments` columns (`shop_id`, `id`, `day`, `amount`, `status`, `currency`,
+`note`), with `REPLICA IDENTITY FULL` for delete row images. File replay uses
+zero-based archive positions rather than original broker offsets.
+
+Export the source table after the final captured change with no intervening
+writes. For example, in `psql`, using your own capture and destination paths:
+
+```sql
+\copy (SELECT shop_id, id, day, amount, status, currency, note FROM payments) TO 'postgres-final.csv' WITH (FORMAT csv, HEADER true)
+```
+
+With the same DuckDB dependency as the demo:
+
+```sh
+cargo build --locked --release
+.venv/bin/python scripts/verify-capture.py --binary target/release/icepack \
+  --capture captured-values.ndjson --postgres-csv postgres-final.csv \
+  --check-recovery
+```
+
+This runs entirely offline in throwaway warehouses. It checks the published
+Parquet with DuckDB against the independent export, including all row values,
+duplicates, and missing rows. It replays the same archive and requires zero
+new commits. With `--check-recovery` it also aborts a separate process before
+publication, verifies that the prior snapshot and offset remain visible if
+one was published, then compares the recovered snapshot. The JSON report
+includes the input and binary hashes and initial ingest measurements, not raw
+rows. Keep private inputs out of Git. This verifies the supplied capture, not
+its provenance, Kafka transport performance, or results against another
+engine.
+
 ## How it works
 
 ```mermaid

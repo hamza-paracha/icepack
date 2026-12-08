@@ -43,6 +43,7 @@ jobs:
           "$RUNNER_TEMP/icepack-duckdb/bin/python" -m pip install duckdb==1.5.6
           "$RUNNER_TEMP/icepack-duckdb/bin/python" scripts/check-transactions.py
           "$RUNNER_TEMP/icepack-duckdb/bin/python" scripts/check-iceberg.py
+          "$RUNNER_TEMP/icepack-duckdb/bin/python" scripts/check-capture.py
 
   kafka:
     name: Kafka broker smoke test

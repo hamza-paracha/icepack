@@ -42,6 +42,9 @@ pub enum Command {
         input: PathBuf,
         #[arg(long)]
         stream: String,
+        /// Record encoding; Debezium uses zero-based archive line offsets
+        #[arg(long, value_enum, default_value = "normalized")]
+        format: Format,
         #[command(flatten)]
         table: Table,
     },
@@ -140,7 +143,6 @@ impl Sim {
     }
 }
 
-#[cfg(feature = "kafka")]
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Format {
     Normalized,

@@ -44,13 +44,20 @@ async fn main() -> Result<()> {
         Command::Run {
             input,
             stream,
+            format,
             table,
         } => {
             let f = tokio::fs::File::open(&input)
                 .await
                 .with_context(|| input.display().to_string())?;
-            let mut frames = Frames::new(tokio::io::BufReader::new(f));
-            let mut pipe = Pipeline::open(root, &format!("file:{stream}"), table.settings())?;
+            let reader = tokio::io::BufReader::new(f);
+            let (mut frames, stream) = match format {
+                cli::Format::Normalized => (Frames::new(reader), format!("file:{stream}")),
+                cli::Format::Debezium => {
+                    (Frames::debezium(reader), format!("file-debezium:{stream}"))
+                }
+            };
+            let mut pipe = Pipeline::open(root, &stream, table.settings())?;
             while let Some(d) = frames.next().await? {
                 pipe.push(d, |_| Ok(()))?;
             }
