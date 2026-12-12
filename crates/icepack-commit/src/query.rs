@@ -1,10 +1,10 @@
 use anyhow::{Result, ensure};
 use icepack_compact::{Change, Content};
-use icepack_state::{Event, Partition};
+use icepack_state::{Event, Kind};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-use crate::{Catalog, Manifest, ManifestRef, Snapshot, load, object_path};
+use crate::{Catalog, Snapshot, model::object_path};
 
 #[derive(Debug, Default, Serialize)]
 pub struct Scan {
@@ -17,10 +17,11 @@ pub struct Scan {
 }
 
 impl Scan {
-    pub fn record_rows(&mut self, rows: &[Event]) -> Result<()> {
+    pub fn record_rows(&mut self, rows: &[Event], with_metadata: bool) -> Result<()> {
         self.returned_ndjson_bytes = 0;
         for event in rows {
-            self.returned_ndjson_bytes += serde_json::to_vec(event)?.len() + 1;
+            self.returned_ndjson_bytes +=
+                serde_json::to_vec(&event.output(with_metadata))?.len() + 1;
         }
         self.live_rows = rows.len();
         self.read_amplification = (self.returned_ndjson_bytes > 0)
@@ -30,20 +31,34 @@ impl Scan {
 }
 
 impl Catalog {
-    pub fn scan(&self, snapshot: &Snapshot, shop: i64) -> Result<(Scan, Vec<Event>)> {
-        ensure!(shop >= 0, "negative shop_id");
+    pub fn scan(
+        &self,
+        snapshot: &Snapshot,
+        shop: impl Into<Option<i64>>,
+    ) -> Result<(Scan, Vec<Event>)> {
+        let shop = shop.into();
+        if shop.is_some() {
+            ensure!(
+                snapshot.schema.keys.first().is_some_and(|k| k == "shop_id")
+                    && snapshot
+                        .schema
+                        .columns
+                        .iter()
+                        .any(|c| c.name == "shop_id" && c.kind == Kind::Long),
+                "--shop requires an integer shop_id as the first key column"
+            );
+        }
         let mut report = Scan::default();
-        let refs: Vec<ManifestRef> = load(&self.root, &snapshot.manifest_list)?;
         let mut files = Vec::new();
-        let bucket = Partition::bucket_for(shop, snapshot.spec.buckets);
-        for r in refs {
-            if r.partition.bucket != bucket {
+        let bucket = shop.map(|id| (id as u64 % u64::from(snapshot.spec.buckets.get())) as u16);
+        for r in snapshot.references(&self.root)? {
+            if bucket.is_some_and(|b| r.partition.bucket() != b) {
                 continue;
             }
-            let manifest: Manifest = load(&self.root, &r.path)?;
+            let manifest = r.open(&self.root)?;
             report.manifests_opened += 1;
             for f in manifest.files {
-                if f.may_contain(shop) {
+                if shop.is_none_or(|id| f.may_contain(id)) {
                     files.push((r.version, f));
                 }
             }
@@ -54,20 +69,26 @@ impl Catalog {
         let mut live = BTreeMap::new();
         for (_, f) in files {
             report.files_opened += 1;
-            report.parquet_bytes_read += f.scan(&object_path(&self.root, &f.path)?, shop, |c| {
-                match c {
-                    Change::Row(e) => {
-                        live.insert(e.id, e);
+            report.parquet_bytes_read += f.scan(
+                &object_path(&self.root, &f.path)?,
+                &snapshot.schema,
+                shop,
+                |c| {
+                    match c {
+                        Change::Row(e) => {
+                            let old = live.insert(e.key()?, e);
+                            ensure!(old.is_none(), "duplicate live key in snapshot");
+                        }
+                        Change::Remove(id) => {
+                            live.remove(&id);
+                        }
                     }
-                    Change::Remove(id) => {
-                        live.remove(&id);
-                    }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                },
+            )?;
         }
         let rows: Vec<_> = live.into_values().collect();
-        report.record_rows(&rows)?;
+        report.record_rows(&rows, shop.is_some())?;
         Ok((report, rows))
     }
 

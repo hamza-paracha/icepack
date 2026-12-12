@@ -49,8 +49,56 @@ Replay: skipped 12 events, published 0 snapshots
 This demo reads NDJSON and needs no broker. For Kafka, build with
 `--features kafka` and see `target/debug/icepack kafka --help`. The Kafka
 reader takes one assigned partition and accepts either icepack's own JSON
-events or, with `--format debezium`, Debezium Postgres envelopes (JSON
-without schemas, table set to `REPLICA IDENTITY FULL`).
+events or, with `--format debezium`, Debezium Postgres JSON envelopes.
+
+### Import a table
+
+Use one warehouse per table. For example, save the following changes as
+`users.ndjson`:
+
+```jsonl
+{"op":"r","source":{"lsn":14},"after":{"user_id":"a","active":true}}
+{"op":"c","source":{"lsn":15},"after":{"user_id":"b","active":false,"city":"Lima"}}
+{"op":"u","source":{"lsn":16},"after":{"user_id":"a","active":false,"city":null}}
+{"op":"d","source":{"lsn":17},"before":{"user_id":"b"}}
+```
+
+```sh
+target/debug/icepack --warehouse users run --format debezium --key user_id \
+  --input users.ndjson --stream users-archive --commit-every 2
+target/debug/icepack --warehouse users inspect --verify
+target/debug/icepack --warehouse users scan --rows
+target/debug/icepack --warehouse users scan --snapshot 1 --rows
+```
+
+- Supply `--key tenant_id,user_id` for a composite key in either input
+  format. Otherwise the Debezium Kafka adapter uses the names in the JSON
+  message key. Without a message key,
+  the default is `(shop_id,id)` if `shop_id` is present, or `id` otherwise.
+  Use an explicit key if the default is not the table's primary key. Key
+  columns must be non-null integers, strings or booleans and cannot change
+  type or order. Represent key changes as delete + insert.
+- Both plain and `schema`/`payload` envelopes need a numeric `source.lsn`.
+  `r`, `c` and `u` carry complete `after` images, not patches. `d` needs
+  the key in `before`; null Kafka tombstones are skipped. Equal LSNs for
+  the same key are duplicates, not separately ordered changes. File offsets
+  are zero-based line numbers; only extend an archive under the same stream ID.
+- The snapshot stores inferred column names and types. Integers use signed
+  64-bit storage, fractions use doubles, and strings and booleans retain
+  their JSON types. Arrays and objects use JSON text in Parquet. Connector
+  logical types (such as dates or base64 decimals) aren't decoded. New fields
+  are nullable. Null-only fields have no physical type until a non-null
+  value arrives. Missing values read as null, including in reused files.
+  Incompatible types and case-insensitive name collisions stop publication.
+  There is no drop, rename or type conversion. Input frames are limited to 1 MiB.
+- `scan --rows` returns source rows. `scan --shop N --rows` is the normalized
+  demo view and requires an integer `shop_id` leading key. It adds `seq`,
+  `op` and `version` only when none of those names are source columns.
+  `inspect` shows the snapshot schema; use `union_by_name=true` when querying
+  mixed generations of copy-on-write Parquet directly. Do not glob the warehouse.
+- **Format change:** v2 uses a different SQLite key and Parquet field layout.
+  Replay v1 input into a **new** directory. The writer refuses to upgrade an
+  old warehouse in place; keep the previous binary for its history.
 
 To run the Kafka smoke test locally (Docker Compose, CMake, Bash, `jq`):
 
@@ -71,7 +119,7 @@ second run resumes at the next offset and publishes the updated row.
 The published performance benchmarks use generated workloads. To verify an
 independent capture, export the schemaless Debezium values from one ordered
 partition, including its initial snapshot, as one JSON value per line.
-Represent Kafka null tombstones as `null`. The decoder expects the supported
+Represent Kafka null tombstones as `null`. This comparison script expects the
 `payments` columns (`shop_id`, `id`, `day`, `amount`, `status`, `currency`,
 `note`), with `REPLICA IDENTITY FULL` for delete row images. File replay uses
 zero-based archive positions rather than original broker offsets.
@@ -122,7 +170,7 @@ What it guarantees:
 
 - **Replay is safe.** On restart, input at or below the committed offset is
   skipped. The offset only says where to resume, not which change wins.
-- **The latest change wins.** For each `(shop_id, id)`, the greatest source
+- **The latest change wins.** For each primary key, the greatest source
   sequence wins: log file number, then byte position, then event index.
 - **Deletes stay deleted.** A delete leaves a tombstone with its sequence, so
   an older update that arrives late cannot bring the row back.
@@ -131,22 +179,32 @@ What it guarantees:
   before that leaves the previous snapshot readable. If another writer got
   there first, the writer rechecks its changes against the new state.
 
-How a copy-on-write commit rebuilds a partition: an embedded DuckDB, capped at
-256 MB and spilling to `merge.tmp/` in the warehouse, scans the partition's
-current Parquet files and drops the keys the commit changes. Those rows are
-merged in key order with the commit's new rows. The SQLite catalog holds each
-key's sequence, partition and tombstone, not a copy of the row.
+For copy-on-write, SQLite finds the previous and new live partitions of
+winning keys. A move touches both; a delete needs only the old location.
+Untouched manifest references carry forward without opening their files.
+DuckDB reads the touched partitions in key order, with a 256 MB memory setting
+and spill space in `merge.tmp/`. A streaming merge replaces or removes matching
+rows using only that partition's changes. An empty partition drops out of the
+manifest list. SQLite persists the sequence, location and tombstone per key,
+not a copy of the row. A publication conflict rechecks the schema and the
+winning keys against the new parent.
 
 How the files are laid out:
 
-- Rows are partitioned by shop bucket and UTC day, then sorted by shop and
-  ID, so Parquet min/max statistics can skip row groups for other shops.
+- Rows are partitioned by a stable hash of the key modulo `--buckets`
+  (integer `shop_id` modulo the count when it leads the key) and by `day`
+  when it is a signed 32-bit integer, otherwise day zero. Files are sorted by key.
 - Row groups hold up to 8,192 rows (`--row-group-rows`); files aim for about
   128 MiB (`--target-bytes`).
-- Snappy by default, Zstd with `--compression zstd`. `status`, `currency`,
-  and `op` are dictionary encoded.
+- Snappy by default, Zstd with `--compression zstd`.
 
-## Benchmark: icepack vs Debezium + Iceberg
+## Historical measurements
+
+The benchmark and fault-injection results in this section predate the v2
+schema, key encoding and merge implementation. They describe the recorded
+runs, **not** current performance or a measured improvement for v2.
+
+### Benchmark: icepack vs Debezium + Iceberg
 
 [`bench/run.py`](bench/run.py) points icepack and the Apache Iceberg Kafka
 Connect sink at the same Kafka topic: 1,000,000 changes captured by Debezium
@@ -228,7 +286,7 @@ Read these numbers with care:
 - **Memory** compares one icepack process with a whole Connect worker JVM,
   which idled at 502 MB in this run.
 - **Scope.** One 4-vCPU, 16 GB VM, one partition, local disk, warm page
-  cache. icepack's Debezium input only knows this table's schema; the sink is
+  cache. The measured icepack build knew only this table's schema; the sink is
   general. Postgres 16, Kafka 3.9.2, Debezium 3.7.1, iceberg-kafka-connect
   0.6.19 (Iceberg 1.5.2), Java 21; compaction with Spark 3.5.8 and Iceberg
   1.10.1 on Java 17.
@@ -247,7 +305,7 @@ bench/work/venv/bin/python bench/report.py   # renders bench/results/summary.png
 `--changes 300000 --runs 1` is a quick pass. Every number, including each
 kill, is in [`bench/results/results.json`](bench/results/results.json).
 
-## Benchmark: ingest under concurrent queries
+### Benchmark: ingest under concurrent queries
 
 [`bench/under_load.py`](bench/under_load.py) reuses the same 1,000,000
 captured changes and copies them into a fresh one-partition topic per
@@ -312,7 +370,7 @@ bench/work/venv/bin/python bench/under_load.py  # writes bench/results/under_loa
 quick pass. Every number is in
 [`bench/results/under_load.json`](bench/results/under_load.json).
 
-## Benchmark: growing past a memory cap
+### Benchmark: growing past a memory cap
 
 [`bench/growth.py`](bench/growth.py) measures write amplification and
 compaction cost as both tables grow larger than the memory they are given.
@@ -439,7 +497,7 @@ bench/work/venv/bin/python bench/growth.py --compactor sail --out bench/results/
 changes the cap. Every number is in
 [`bench/results/growth.json`](bench/results/growth.json).
 
-## Fault injection
+### Fault injection
 
 [`bench/faults.py`](bench/faults.py) stops icepack at one chosen step of a
 commit while it consumes a real Kafka partition, then checks what readers see
@@ -510,7 +568,7 @@ bench/work/venv/bin/python bench/faults.py --skip-fill --mode mor --out mor.json
 
 Every scenario is in [`bench/results/faults.json`](bench/results/faults.json).
 
-## Benchmark: file layout
+### Benchmark: file layout
 
 ```sh
 cargo run --locked --release -- bench --records 10000 --shops 8 --runs 6 --micro-batch-rows 500
@@ -552,8 +610,8 @@ For finer timings, run `cargo bench --locked --bench pipeline`.
   so DuckDB and Amazon Athena can read either write mode and older snapshots;
   see [docs/iceberg.md](docs/iceberg.md). The Athena steps are documented but
   I have not run them against an AWS account.
-- **A total memory cap.** The ingestion budget bounds the Arrow input
-  buffers, not the whole process.
+- **A total memory cap.** The ingestion budget bounds Arrow payload buffers,
+  not decoded rows, query results, Parquet encoders or the whole process.
 - **Ledger rules.** The demo checks that journal entries balance. The
   pipeline itself does not enforce that.
 
@@ -573,6 +631,7 @@ For finer timings, run `cargo bench --locked --bench pipeline`.
 
 ```sh
 cargo fmt --all --check
+cargo machete
 cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
 cargo test --locked --workspace --all-features
 ```
@@ -582,6 +641,7 @@ The all-features build includes Kafka and needs a C toolchain and CMake.
 | Claim | Check |
 | --- | --- |
 | The latest sequence wins; a late update cannot revive a deleted key | [Convergence tests](tests/convergence.rs), in both write modes |
+| Incremental snapshots match full replay; untouched files are reused and moves publish atomically | [Partition and schema tests](tests/incremental.rs) |
 | A competing writer rechecks published state; an abrupt exit keeps the previous snapshot and offset | [Publication tests](tests/transactions.rs) |
 | Replaying identical input publishes nothing new | [Replay smoke test](scripts/check-replay.sh) |
 | A restarted Kafka reader resumes at the next offset | [Kafka smoke test](scripts/check-kafka.sh), with a real broker in CI |

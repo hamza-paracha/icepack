@@ -1,7 +1,8 @@
 use icepack_commit::{Catalog, Mode, Phase, Spec, Warehouse, orphans};
 use icepack_ingest::Simulation;
-use icepack_memory::Columns;
-use icepack_state::Op;
+use icepack_memory::{Batch, Prepared};
+use icepack_state::{Offset, Op};
+use serde_json::json;
 use std::{num::NonZeroU16, path::Path};
 
 #[test]
@@ -51,9 +52,8 @@ fn stage(w: &mut Warehouse, offset: i64, pos: i64, op: Op) {
     .event;
     e.seq.pos = pos;
     e.op = op;
-    let mut c = Columns::new(2, 1).unwrap();
-    c.push(&e).unwrap();
-    w.stage(c.finish().unwrap(), offset).unwrap();
+    w.stage(Batch::new(&[Prepared::new(e).unwrap()], Offset::new(offset).unwrap()).unwrap())
+        .unwrap();
 }
 
 #[test]
@@ -170,29 +170,30 @@ fn abrupt_exit_leaves_the_last_snapshot_and_cursor_intact() {
 
 fn payment(id: i64, pos: i64, op: Op, day: i32, version: u8) -> icepack_state::Event {
     icepack_state::Event {
-        shop_id: id % 3,
-        id,
         seq: icepack_state::Seq {
             file: 0,
             pos,
             index: 0,
         },
         op,
-        day,
         version,
-        amount: id * 7,
-        status: "paid".into(),
-        currency: "USD".into(),
-        note: (version == 2).then(|| format!("note {id}")),
+        keys: vec!["shop_id".into(), "id".into()],
+        row: serde_json::from_value(json!({
+            "shop_id":id % 3, "id":id, "day":day, "amount":id * 7,
+            "note":(version == 2).then(|| format!("note {id}")),
+        }))
+        .unwrap(),
     }
 }
 
-fn commit_events(w: &mut Warehouse, offset: i64, version: u8, events: &[icepack_state::Event]) {
-    let mut c = Columns::new(version, events.len()).unwrap();
-    for e in events {
-        c.push(e).unwrap();
-    }
-    w.stage(c.finish().unwrap(), offset).unwrap();
+fn commit_events(w: &mut Warehouse, offset: i64, events: &[icepack_state::Event]) {
+    let rows: Vec<_> = events
+        .iter()
+        .cloned()
+        .map(|e| Prepared::new(e).unwrap())
+        .collect();
+    w.stage(Batch::new(&rows, Offset::new(offset).unwrap()).unwrap())
+        .unwrap();
     w.commit(Default::default()).unwrap();
 }
 
@@ -212,9 +213,9 @@ fn copy_on_write_keeps_unchanged_rows_across_schema_versions_and_partition_moves
     let first: Vec<_> = (0..300)
         .map(|id| payment(id, id, Op::Insert, (id % 3) as i32, 1))
         .collect();
-    commit_events(&mut w, 0, 1, &first);
+    commit_events(&mut w, 0, &first);
     for e in &first {
-        expected.insert((e.shop_id, e.id), e.clone());
+        expected.insert(e.key().unwrap(), e.clone());
     }
     // Updates that move rows to another day, deletes, and inserts, written
     // with the wider schema while the old files still use the narrow one.
@@ -223,12 +224,12 @@ fn copy_on_write_keeps_unchanged_rows_across_schema_versions_and_partition_moves
         .collect();
     second.extend((60..80).map(|id| payment(id, 1000 + id, Op::Delete, (id % 3) as i32, 2)));
     second.extend((300..320).map(|id| payment(id, 1000 + id, Op::Insert, 1, 2)));
-    commit_events(&mut w, 1, 2, &second);
+    commit_events(&mut w, 1, &second);
     for e in &second {
         if e.op == Op::Delete {
-            expected.remove(&(e.shop_id, e.id));
+            expected.remove(&e.key().unwrap());
         } else {
-            expected.insert((e.shop_id, e.id), e.clone());
+            expected.insert(e.key().unwrap(), e.clone());
         }
     }
     let cat = Catalog::open(d.path()).unwrap();
@@ -236,7 +237,7 @@ fn copy_on_write_keeps_unchanged_rows_across_schema_versions_and_partition_moves
     let mut found = std::collections::BTreeMap::new();
     for shop in 0..3 {
         for e in cat.scan(&latest, shop).unwrap().1 {
-            found.insert((e.shop_id, e.id), e);
+            found.insert(e.key().unwrap(), e);
         }
     }
     assert_eq!(found, expected);
@@ -244,16 +245,12 @@ fn copy_on_write_keeps_unchanged_rows_across_schema_versions_and_partition_moves
 }
 
 #[test]
-fn catalog_with_row_payloads_is_upgraded_on_open() {
+fn catalog_does_not_persist_row_payloads() {
     let d = tempfile::tempdir().unwrap();
     let mut w = writer(d.path(), "s");
     stage(&mut w, 0, 1, Op::Insert);
     w.commit(Default::default()).unwrap();
     drop(w);
-    let db = rusqlite::Connection::open(d.path().join("catalog.sqlite")).unwrap();
-    db.execute_batch("ALTER TABLE state ADD COLUMN payload TEXT")
-        .unwrap();
-    drop(db);
     let mut w = writer(d.path(), "s");
     stage(&mut w, 1, 2, Op::Update);
     w.commit(Default::default()).unwrap();
@@ -269,4 +266,27 @@ fn catalog_with_row_payloads_is_upgraded_on_open() {
     let cat = Catalog::open(d.path()).unwrap();
     let latest = cat.snapshot(None).unwrap().unwrap();
     assert_eq!(cat.scan(&latest, 0).unwrap().1[0].seq.pos, 2);
+}
+
+#[test]
+fn v1_state_is_rejected_without_changing_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let db = rusqlite::Connection::open(d.path().join("catalog.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE state(shop INTEGER, id INTEGER, payload TEXT);
+                      INSERT INTO state VALUES (1,2,'original')",
+    )
+    .unwrap();
+    let spec = Spec {
+        mode: Mode::CopyOnWrite,
+        buckets: NonZeroU16::MIN,
+    };
+    let error = Warehouse::open(d.path(), spec, "s").err().unwrap();
+    assert!(error.to_string().contains("v1 warehouse"));
+    let value: String = db
+        .query_row("SELECT payload FROM state WHERE shop=1 AND id=2", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(value, "original");
 }

@@ -22,11 +22,11 @@ warehouse/
 | icepack | Iceberg |
 | --- | --- |
 | Snapshot version `N` | Snapshot id `N` and sequence number `N` |
-| Parquet column order | Field ids 1 to 12, stamped into every Parquet file |
-| `day` of a manifest's partition | `identity(day)` partition value |
-| Footer min/max per column | `lower_bounds` and `upper_bounds`, used to skip files |
+| Snapshot schema | Stable field ids: 1–6 for metadata, 7 onward for inferred fields in discovery order |
+| `day` of a manifest's partition | `identity(_icepack_day)` partition value |
+| Integer and text footer min/max | `lower_bounds` and `upper_bounds`, used to skip files |
 | Copy-on-write data files | Data manifest; replaced files simply drop out of the next snapshot |
-| Merge-on-read `(shop_id, id)` delete files | Equality deletes on field ids 1 and 2 |
+| Merge-on-read key files | Equality deletes on the inferred key field ids |
 
 The merge-on-read rule "a delete hides rows in strictly older files" is the
 Iceberg rule "an equality delete applies to data files with a lower sequence
@@ -34,9 +34,10 @@ number", so readers resolve updates and deletes without icepack. The export
 covers the whole history, so every committed snapshot is available for time
 travel. It is idempotent; run it again after new commits.
 
-The shop bucket is `shop_id % buckets`, which is not an Iceberg partition
-transform, so it is not declared. Readers still skip files by the `shop_id`
-bounds.
+The key bucket is not an Iceberg partition transform, so it is not declared.
+Only resolved fields are exported. Nested JSON is stored as text. Source names
+that conflict with metadata (`log_file`, `log_pos`, `event_index`, `op`,
+`schema_version`) or start with `_icepack_` get an extra `_icepack_` prefix.
 
 Warehouses written before field ids were added cannot be exported; the command
 says so and the stream has to be ingested into a new warehouse.

@@ -725,12 +725,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fnv"
-version = "1.0.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
-
-[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -936,9 +930,6 @@ name = "icepack-commit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "arrow-array",
- "arrow-cast",
- "arrow-schema",
  "duckdb",
  "icepack-compact",
  "icepack-memory",
@@ -954,12 +945,12 @@ name = "icepack-compact"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "arrow-array",
  "bytes",
  "icepack-memory",
  "icepack-state",
  "parquet",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -970,6 +961,7 @@ dependencies = [
  "anyhow",
  "icepack-commit",
  "icepack-compact",
+ "icepack-state",
  "parquet",
  "serde",
  "serde_json",
@@ -996,6 +988,7 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "icepack-state",
+ "serde_json",
 ]
 
 [[package]]
@@ -1004,6 +997,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1370,16 +1364,8 @@ dependencies = [
  "rand",
  "rand_xorshift",
  "regex-syntax",
- "rusty-fork",
- "tempfile",
  "unarray",
 ]
-
-[[package]]
-name = "quick-error"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
 
 [[package]]
 name = "quote"
@@ -1582,18 +1568,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "rusty-fork"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2"
-dependencies = [
- "fnv",
- "quick-error",
- "tempfile",
- "wait-timeout",
-]
 
 [[package]]
 name = "ryu"
@@ -2004,15 +1978,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "wait-timeout"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ac3b126d3914f9849036f826e054cbabdc8519970b8998ddaf3b5bd3c65f11"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "walkdir"

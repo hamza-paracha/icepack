@@ -3,12 +3,11 @@
 mod metadata;
 mod scan;
 use metadata::bounds;
-pub use metadata::{Bound, Bounds, Content, DataFile};
+pub use metadata::{Bound, Content, DataFile};
 pub use scan::Change;
 
 use anyhow::{Result, ensure};
-use icepack_memory::Columns;
-use icepack_state::{Event, Partition};
+use icepack_state::{Event, Partition, Schema};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::Compression;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
@@ -53,15 +52,13 @@ impl Layout {
             Codec::Snappy => Compression::SNAPPY,
             Codec::Zstd => Compression::ZSTD(Default::default()),
         };
-        let mut props = WriterProperties::builder()
+        WriterProperties::builder()
             .set_compression(codec)
             .set_max_row_group_row_count(Some(self.group_rows))
             .set_statistics_enabled(EnabledStatistics::Chunk)
-            .set_dictionary_enabled(false);
-        for name in ["status", "currency", "op"] {
-            props = props.set_column_dictionary_enabled(name.into(), true);
-        }
-        props.build()
+            .set_dictionary_enabled(false)
+            .set_column_dictionary_enabled("op".into(), true)
+            .build()
     }
 }
 
@@ -69,7 +66,7 @@ pub struct Destination<'a> {
     pub root: &'a Path,
     pub object: &'a str,
     pub partition: Partition,
-    pub schema_version: u8,
+    pub schema: &'a Schema,
     pub content: Content,
 }
 
@@ -90,21 +87,16 @@ pub fn write_files(
         let path = format!(
             "objects/{}/b{}-d{}-{}-{}.parquet",
             dst.object,
-            dst.partition.bucket,
-            dst.partition.day,
+            dst.partition.bucket(),
+            dst.partition.day(),
             kind,
             files.len()
         );
         let mut writer: Option<ArrowWriter<File>> = None;
         while input.peek().is_some() {
-            let mut columns = Columns::new(dst.schema_version, chunk)?;
-            for e in input.by_ref().take(chunk) {
-                columns.push(&e?)?;
-            }
-            let mut batch = columns.finish()?;
-            if dst.content == Content::EqualityDelete {
-                batch = batch.project(&[0, 1])?;
-            }
+            let rows = input.by_ref().take(chunk).collect::<Result<Vec<_>>>()?;
+            let batch =
+                icepack_memory::encode(&rows, dst.schema, dst.content == Content::EqualityDelete)?;
             let w = match &mut writer {
                 Some(w) => w,
                 None => writer.insert(ArrowWriter::try_new(
@@ -143,22 +135,23 @@ mod tests {
     fn parquet_footer_matches_layout_and_rows_round_trip() -> Result<()> {
         let events: Vec<_> = (0..7)
             .map(|id| Event {
-                shop_id: 1,
-                id,
                 seq: Seq {
                     file: 0,
                     pos: id,
                     index: 0,
                 },
                 op: Op::Insert,
-                day: 20_000,
                 version: 2,
-                amount: 3_000_000_000 + id,
-                status: "paid".into(),
-                currency: "CAD".into(),
-                note: (id % 2 == 0).then(|| "adjusted".into()),
+                keys: vec!["id".into()],
+                row: serde_json::from_value(serde_json::json!({
+                    "id": id, "amount": 3_000_000_000i64 + id,
+                    "note": (id % 2 == 0).then_some("adjusted"),
+                }))
+                .unwrap(),
             })
             .collect();
+        let mut schema = Schema::default();
+        schema.observe(&events[0])?;
         for (codec, compression) in [
             (Codec::Snappy, Compression::SNAPPY),
             (Codec::Zstd, Compression::ZSTD(Default::default())),
@@ -169,11 +162,8 @@ mod tests {
                 Destination {
                     root: tmp.path(),
                     object: "test",
-                    partition: Partition {
-                        bucket: 0,
-                        day: 20_000,
-                    },
-                    schema_version: 2,
+                    partition: Partition::new(0, 0, std::num::NonZeroU16::MIN)?,
+                    schema: &schema,
                     content: Content::Data,
                 },
                 Layout {
@@ -203,13 +193,13 @@ mod tests {
                         encoding,
                         Encoding::RLE_DICTIONARY | Encoding::PLAIN_DICTIONARY
                     )),
-                    matches!(name, "status" | "currency" | "op"),
+                    name == "op",
                     "{name}"
                 );
             }
             let mut actual = Vec::new();
             for batch in reader.build()? {
-                icepack_memory::visit(&batch?, |event| {
+                icepack_memory::visit(&batch?, &schema, false, |event| {
                     actual.push(event);
                     Ok(())
                 })?;

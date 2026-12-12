@@ -3,6 +3,17 @@
 use anyhow::{Context, Result, bail};
 use icepack_state::{Event, Op, Seq};
 use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+type Row = BTreeMap<String, Value>;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Message {
+    Plain(Envelope),
+    Wrapped { payload: Envelope },
+}
 
 #[derive(Deserialize)]
 struct Envelope {
@@ -17,26 +28,16 @@ struct Source {
     lsn: u64,
 }
 
-#[derive(Deserialize)]
-struct Row {
-    shop_id: i64,
-    id: i64,
-    day: i32,
-    amount: i64,
-    status: String,
-    currency: String,
-    note: Option<String>,
-}
-
-/// Decodes one schemaless JSON envelope. A delete needs the old row, so the
-/// source table must use `REPLICA IDENTITY FULL`.
-pub fn decode(payload: &[u8]) -> Result<Event> {
+/// Deletes need only the key. The committed index supplies the old partition.
+pub fn decode(payload: &[u8], keys: &[String]) -> Result<Event> {
     let Envelope {
         before,
         after,
         source,
         op,
-    } = serde_json::from_slice(payload).context("invalid Debezium envelope")?;
+    } = match serde_json::from_slice(payload).context("invalid Debezium envelope")? {
+        Message::Plain(e) | Message::Wrapped { payload: e } => e,
+    };
     let (op, row) = match op.as_str() {
         "c" | "r" => (Op::Insert, after),
         "u" => (Op::Update, after),
@@ -45,8 +46,12 @@ pub fn decode(payload: &[u8]) -> Result<Event> {
     };
     let row = row.context("Debezium envelope has no row image")?;
     let event = Event {
-        shop_id: row.shop_id,
-        id: row.id,
+        keys: if keys.is_empty() {
+            super::default_keys(&row)
+        } else {
+            keys.to_vec()
+        },
+        row,
         // A Postgres LSN is a WAL file number and a byte offset within it.
         seq: Seq {
             file: (source.lsn >> 32) as u32,
@@ -54,20 +59,19 @@ pub fn decode(payload: &[u8]) -> Result<Event> {
             index: 0,
         },
         op,
-        day: row.day,
-        version: 2,
-        amount: row.amount,
-        status: row.status,
-        currency: row.currency,
-        note: row.note,
+        version: 1,
     };
-    event.validate()?;
+    event.key()?;
     Ok(event)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode(bytes: &[u8]) -> Result<Event> {
+        super::decode(bytes, &[])
+    }
 
     fn envelope(op: &str, before: &str, after: &str, lsn: u64) -> String {
         format!(
@@ -80,16 +84,20 @@ mod tests {
     #[test]
     fn operations_map_to_row_images_and_lsn_order() -> Result<()> {
         let insert = decode(envelope("c", "null", ROW, (2 << 32) + 40).as_bytes())?;
-        assert_eq!((insert.op, insert.shop_id, insert.id), (Op::Insert, 3, 9));
+        assert_eq!(insert.op, Op::Insert);
+        assert_eq!(insert.row["shop_id"], 3);
+        assert_eq!(insert.row["id"], 9);
         assert_eq!((insert.seq.file, insert.seq.pos), (2, 40));
-        assert_eq!((insert.amount, insert.note), (5_000_000_000, None));
+        assert_eq!(insert.row["amount"], 5_000_000_000i64);
+        assert!(insert.row["note"].is_null());
 
         let snapshot = decode(envelope("r", "null", ROW, 1).as_bytes())?;
         assert_eq!(snapshot.op, Op::Insert);
         let update = decode(envelope("u", ROW, ROW, (2 << 32) + 41).as_bytes())?;
         assert_eq!(update.op, Op::Update);
         let delete = decode(envelope("d", ROW, "null", (3 << 32) + 1).as_bytes())?;
-        assert_eq!((delete.op, delete.id), (Op::Delete, 9));
+        assert_eq!(delete.op, Op::Delete);
+        assert_eq!(delete.row["id"], 9);
         assert!(insert.seq < update.seq && update.seq < delete.seq);
         Ok(())
     }
@@ -101,8 +109,8 @@ mod tests {
             (envelope("t", "null", "null", 1), "unsupported"),
             ("{}".into(), "invalid Debezium envelope"),
             (
-                envelope("c", "null", &ROW.replace("\"id\":9", "\"id\":-1"), 1),
-                "negative",
+                envelope("c", "null", &ROW.replace("\"id\":9", "\"id\":null"), 1),
+                "primary key",
             ),
         ] {
             let error = decode(bad.as_bytes()).unwrap_err();

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::{
@@ -6,7 +6,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Manifest, ManifestRef, Snapshot, load};
+use crate::{Manifest, Snapshot};
+
+pub(super) fn head(db: &Connection) -> Result<(i64, String)> {
+    Ok(
+        db.query_row("SELECT version,path FROM head WHERE slot=1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?,
+    )
+}
 
 pub struct Catalog {
     pub(crate) root: PathBuf,
@@ -28,26 +36,28 @@ impl Catalog {
     }
 
     pub fn snapshot(&self, version: Option<i64>) -> Result<Option<Snapshot>> {
-        let path: Option<String> = match version {
-            None => self.db.query_row("SELECT NULLIF(path,'') FROM head WHERE slot=1",[],|r|r.get(0))?,
-            Some(v) => Some(self.db.query_row("SELECT 'objects/' || object || '/snapshot.json' FROM history WHERE version=?",[v],|r|r.get(0)).optional()?.context("unknown snapshot")?),
+        let (version, path) = match version {
+            None => head(&self.db)?,
+            Some(v) => {
+                let object: String = self
+                    .db
+                    .query_row("SELECT object FROM history WHERE version=?", [v], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .context("unknown snapshot")?;
+                (v, format!("objects/{object}/snapshot.json"))
+            }
         };
-        path.map(|p| load(&self.root, &p)).transpose()
+        (version != 0)
+            .then(|| Snapshot::load(&self.root, &path, version))
+            .transpose()
     }
 
     pub fn manifests(&self, snap: &Snapshot) -> Result<Vec<Manifest>> {
-        let refs: Vec<ManifestRef> = load(&self.root, &snap.manifest_list)?;
-        refs.into_iter()
-            .map(|r| {
-                let m: Manifest = load(&self.root, &r.path)?;
-                ensure!(
-                    m.version == r.version
-                        && m.partition == r.partition
-                        && m.version <= snap.version,
-                    "manifest identity mismatch"
-                );
-                Ok(m)
-            })
+        snap.references(&self.root)?
+            .into_iter()
+            .map(|r| r.open(&self.root))
             .collect()
     }
 

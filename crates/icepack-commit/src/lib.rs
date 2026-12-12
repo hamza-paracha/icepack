@@ -4,19 +4,20 @@ mod catalog;
 mod fault;
 mod gc;
 mod index;
+mod model;
 mod query;
+mod rewrite;
+
 pub use catalog::{Catalog, Inspection};
 pub use gc::orphans;
+pub use model::{Manifest, Mode, Snapshot, Spec};
+use model::{ManifestRef, Metadata};
 pub use query::Scan;
-mod model;
-mod rewrite;
-pub use model::{Manifest, ManifestRef, Mode, Snapshot, Spec};
-use model::{load, object_path};
 
 use anyhow::{Context, Result, ensure};
-use arrow_array::RecordBatch;
 use icepack_compact::{DataFile, Layout};
-use icepack_state::{Decision, Partition};
+use icepack_memory::Batch;
+use icepack_state::{Decision, Offset, Partition, Schema};
 use rusqlite::{Connection, TransactionBehavior, params};
 use std::{
     collections::BTreeMap,
@@ -27,12 +28,12 @@ use std::{
 pub struct Warehouse {
     root: PathBuf,
     db: Connection,
-    merge: duckdb::Connection,
+    merge: Option<duckdb::Connection>,
     _lease: File,
     spec: Spec,
     stream: String,
-    last: i64,
-    version: u8,
+    last: Option<Offset>,
+    pending: Schema,
 }
 
 pub(crate) fn lease(root: &Path) -> Result<File> {
@@ -91,46 +92,41 @@ impl Warehouse {
         File::open(root)?.sync_all()?;
         drop(bootstrap);
         let last = index::checkpoint(&db, stream)?;
-        let merge = open_merge(root)?;
         Ok(Self {
             root: root.into(),
             db,
-            merge,
+            merge: None,
             _lease: guard,
             spec,
             stream: stream.into(),
             last,
-            version: 1,
+            pending: Schema::default(),
         })
     }
 
     pub fn durable_offset(&self) -> Result<i64> {
-        index::checkpoint(&self.db, &self.stream)
+        Ok(index::checkpoint(&self.db, &self.stream)?.map_or(-1, Offset::get))
     }
 
-    pub fn stage(&mut self, batch: RecordBatch, last_offset: i64) -> Result<(u64, u64)> {
-        ensure!(
-            last_offset > self.last && batch.num_rows() > 0,
-            "invalid batch offset or empty batch"
-        );
+    pub fn stage(&mut self, batch: Batch<'_>) -> Result<(u64, u64)> {
+        let last = batch.offset().after(self.last)?;
+        let mut pending = self.pending.clone();
+        pending.extend(batch.schema())?;
         let tx = self.db.transaction()?;
         let (mut duplicates, mut stale) = (0, 0);
-        let mut version = self.version;
         {
             let mut stage = index::Stage::new(&tx, self.spec.buckets)?;
-            icepack_memory::visit(&batch, |e| {
-                version = version.max(e.version);
-                match stage.row(e)? {
+            for (e, key, payload) in batch.rows() {
+                match stage.row(e, key, payload)? {
                     Decision::Duplicate => duplicates += 1,
                     Decision::Stale => stale += 1,
                     Decision::Apply => (),
                 }
-                Ok(())
-            })?;
+            }
         }
         tx.commit()?;
-        self.last = last_offset;
-        self.version = version;
+        self.last = Some(last);
+        self.pending = pending;
         Ok((duplicates, stale))
     }
 
@@ -151,13 +147,11 @@ impl Warehouse {
             // Keep a stable WAL read view while encoding. No main-database
             // write lock is held during filesystem I/O.
             let read = self.db.transaction()?;
-            let (parent, prev_path): (i64, String) =
-                read.query_row("SELECT version,path FROM head WHERE slot=1", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?;
+            let (parent, prev_path) = catalog::head(&read)?;
             if index::checkpoint(&read, &self.stream)? >= self.last {
                 read.execute("DELETE FROM incoming", [])?;
                 read.commit()?;
+                self.pending = Schema::default();
                 return Ok(Published {
                     version: parent,
                     applied: 0,
@@ -165,40 +159,47 @@ impl Warehouse {
                     advanced: false,
                 });
             }
-            let applied = index::materialize(&read)?;
-            let object = uuid::Uuid::new_v4().to_string();
-            let prefix = format!("objects/{object}");
-            fs::create_dir(self.root.join(&prefix))?;
+            let offset = self.last.context("missing staged offset")?;
             let version = parent + 1;
-            let mut schema = self.version;
-            let mut refs: Vec<ManifestRef> = if parent == 0 {
-                Vec::new()
+            let (mut schema, schema_version, mut refs): (_, _, Vec<ManifestRef>) = if parent == 0 {
+                (Schema::default(), 0, Vec::new())
             } else {
-                let old: Snapshot = load(&self.root, &prev_path)?;
-                schema = schema.max(old.schema_version);
-                load(&self.root, &old.manifest_list)?
+                let old = Snapshot::load(&self.root, &prev_path, parent)?;
+                ensure!(old.spec == self.spec, "snapshot spec mismatch");
+                (
+                    old.schema.clone(),
+                    old.schema_version,
+                    old.references(&self.root)?,
+                )
             };
-            let routes = index::affected(&read)?;
+            let previous = schema.clone();
+            schema.extend(&self.pending)?;
+            let schema_version = schema_version + u64::from(schema != previous);
+            let applied = index::materialize(&read)?;
+            let routes = index::affected(&read, self.spec.buckets)?;
             let mut old: BTreeMap<Partition, Vec<DataFile>> = BTreeMap::new();
             if self.spec.mode == Mode::CopyOnWrite {
                 for m in refs
                     .iter()
                     .filter(|m| routes.binary_search(&m.partition).is_ok())
                 {
-                    let manifest: Manifest = load(&self.root, &m.path)?;
+                    let manifest = m.open(&self.root)?;
                     old.entry(m.partition).or_default().extend(manifest.files);
                 }
                 refs.retain(|m| routes.binary_search(&m.partition).is_err());
-                if !old.is_empty() {
-                    rewrite::load_changed(&read, &self.merge)?;
+                if !old.is_empty() && self.merge.is_none() {
+                    self.merge = Some(open_merge(&self.root)?);
                 }
             }
+            let object = uuid::Uuid::new_v4().to_string();
+            let prefix = format!("objects/{object}");
+            fs::create_dir(self.root.join(&prefix))?;
             let sink = rewrite::Rewrite {
                 db: &read,
-                merge: &self.merge,
+                merge: self.merge.as_ref(),
                 root: &self.root,
                 object: &object,
-                schema,
+                schema: &schema,
                 layout,
             };
             for route in routes {
@@ -208,7 +209,7 @@ impl Warehouse {
                     continue;
                 }
                 hook(Phase::AfterData, attempt)?;
-                let path = format!("{prefix}/manifest-{}-{}.json", route.bucket, route.day);
+                let path = format!("{prefix}/manifest-{}-{}.json", route.bucket(), route.day());
                 model::store(
                     &self.root,
                     &path,
@@ -227,40 +228,25 @@ impl Warehouse {
             hook(Phase::AfterFiles, attempt)?;
             let list = format!("{prefix}/manifest-list.json");
             model::store(&self.root, &list, &refs)?;
-            let path = format!("{prefix}/snapshot.json");
-            let snapshot = Snapshot {
-                format: "icepack-local-v1".into(),
+            let metadata = Metadata {
+                format: "icepack-local-v2".into(),
                 version,
                 parent: (parent > 0).then_some(parent),
-                schema_version: schema,
+                schema_version,
+                schema,
                 spec: self.spec,
                 manifest_list: list,
                 stream: self.stream.clone(),
-                offset: self.last,
+                offset,
                 applied_keys: applied,
             };
-            model::store(&self.root, &path, &snapshot)?;
-            File::open(self.root.join(&prefix))?.sync_all()?;
-            File::open(self.root.join("objects"))?.sync_all()?;
+            let staged = Staged::sync(&self.root, object, metadata)?;
             read.commit()?;
             hook(Phase::BeforePublish, attempt)?;
-
-            let tx = self
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if tx.execute(
-                "UPDATE head SET version=?,path=? WHERE slot=1 AND version=?",
-                params![version, path, parent],
-            )? == 0
-            {
-                tx.rollback()?;
+            if !staged.publish(&mut self.db, |phase| hook(phase, attempt))? {
                 continue;
             }
-            hook(Phase::AfterHead, attempt)?;
-            index::apply(&tx, &self.stream, self.last)?;
-            tx.execute("INSERT INTO history VALUES(?,?)", params![version, object])?;
-            hook(Phase::BeforeCommit, attempt)?;
-            tx.commit()?;
+            self.pending = Schema::default();
             hook(Phase::AfterCommit, attempt)?;
             return Ok(Published {
                 version,
@@ -272,6 +258,52 @@ impl Warehouse {
         anyhow::bail!(
             "catalog advanced during 16 consecutive attempts; checkpoint was not advanced"
         )
+    }
+}
+
+struct Staged {
+    object: String,
+    path: String,
+    metadata: Metadata,
+}
+
+impl Staged {
+    fn sync(root: &Path, object: String, metadata: Metadata) -> Result<Self> {
+        let path = format!("objects/{object}/snapshot.json");
+        model::store(root, &path, &metadata)?;
+        File::open(root.join("objects").join(&object))?.sync_all()?;
+        File::open(root.join("objects"))?.sync_all()?;
+        Ok(Self {
+            object,
+            path,
+            metadata,
+        })
+    }
+
+    fn publish(
+        self,
+        db: &mut Connection,
+        mut hook: impl FnMut(Phase) -> Result<()>,
+    ) -> Result<bool> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version = self.metadata.version;
+        if tx.execute(
+            "UPDATE head SET version=?,path=? WHERE slot=1 AND version=?",
+            params![version, self.path, self.metadata.parent.unwrap_or(0)],
+        )? == 0
+        {
+            tx.rollback()?;
+            return Ok(false);
+        }
+        hook(Phase::AfterHead)?;
+        index::apply(&tx, &self.metadata.stream, self.metadata.offset)?;
+        tx.execute(
+            "INSERT INTO history VALUES(?,?)",
+            params![version, self.object],
+        )?;
+        hook(Phase::BeforeCommit)?;
+        tx.commit()?;
+        Ok(true)
     }
 }
 

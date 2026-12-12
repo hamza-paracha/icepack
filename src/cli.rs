@@ -45,6 +45,9 @@ pub enum Command {
         /// Record encoding; Debezium uses zero-based archive line offsets
         #[arg(long, value_enum, default_value = "normalized")]
         format: Format,
+        /// Primary key columns, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        key: Vec<String>,
         #[command(flatten)]
         table: Table,
     },
@@ -57,10 +60,10 @@ pub enum Command {
     },
     /// Show the latest committed transport offsets
     Checkpoints,
-    /// Read one shop from immutable Parquet files, not the writer index
+    /// Read a snapshot, optionally restricted to one shop
     Scan {
         #[arg(long)]
-        shop: i64,
+        shop: Option<i64>,
         #[arg(long)]
         snapshot: Option<i64>,
         #[arg(long)]
@@ -108,6 +111,9 @@ pub enum Command {
         /// Record encoding: icepack's normalized events or Debezium Postgres envelopes
         #[arg(long, value_enum, default_value = "normalized")]
         format: Format,
+        /// Override primary key columns, comma-separated
+        #[arg(long, value_delimiter = ',')]
+        key: Vec<String>,
         #[command(flatten)]
         table: Table,
     },

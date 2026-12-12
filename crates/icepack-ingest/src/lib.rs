@@ -4,19 +4,22 @@ pub mod debezium;
 #[cfg(feature = "kafka")]
 pub mod kafka;
 
-use anyhow::{Result, ensure};
-use icepack_state::{Event, Op, Seq};
-use serde::{Deserialize, Serialize};
+use anyhow::{Context, Result, ensure};
+use icepack_state::{Event, Offset, Op, Seq};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
-pub const MAX_FRAME: usize = 8192;
+pub const MAX_FRAME: usize = 1 << 20;
 
 pub struct Frames<R> {
     reader: R,
     buffer: Vec<u8>,
     line: u64,
-    previous: i64,
+    previous: Option<Offset>,
     debezium: bool,
+    keys: Vec<String>,
 }
 
 impl<R: AsyncBufRead + Unpin> Frames<R> {
@@ -25,8 +28,9 @@ impl<R: AsyncBufRead + Unpin> Frames<R> {
             reader,
             buffer: Vec::new(),
             line: 0,
-            previous: -1,
+            previous: None,
             debezium: false,
+            keys: Vec::new(),
         }
     }
 
@@ -35,6 +39,11 @@ impl<R: AsyncBufRead + Unpin> Frames<R> {
             debezium: true,
             ..Self::new(reader)
         }
+    }
+
+    pub fn with_keys(mut self, keys: Vec<String>) -> Self {
+        self.keys = keys;
+        self
     }
 
     async fn read_frame(&mut self) -> Result<bool> {
@@ -65,7 +74,6 @@ impl<R: AsyncBufRead + Unpin> Frames<R> {
     }
 
     pub async fn next(&mut self) -> Result<Option<Delivery>> {
-        use anyhow::Context;
         while self.read_frame().await? {
             if self.debezium {
                 // The delete envelope carries the row. A Kafka null tombstone
@@ -75,22 +83,24 @@ impl<R: AsyncBufRead + Unpin> Frames<R> {
                 }
                 return Ok(Some(Delivery {
                     offset: i64::try_from(self.line - 1)?,
-                    event: debezium::decode(&self.buffer)
+                    event: debezium::decode(&self.buffer, &self.keys)
                         .with_context(|| format!("invalid Debezium row at line {}", self.line))?,
                 }));
             }
-            let frame: Delivery = serde_json::from_slice(&self.buffer)
+            let mut frame: Delivery = serde_json::from_slice(&self.buffer)
                 .with_context(|| format!("invalid CDC envelope at line {}", self.line))?;
-            ensure!(
-                frame.offset > self.previous,
-                "offset regression at line {}",
-                self.line
+            if !self.keys.is_empty() {
+                frame.event.keys.clone_from(&self.keys);
+            }
+            self.previous = Some(
+                Offset::new(frame.offset)?
+                    .after(self.previous)
+                    .with_context(|| format!("offset regression at line {}", self.line))?,
             );
             frame
                 .event
-                .validate()
+                .key()
                 .with_context(|| format!("invalid row at line {}", self.line))?;
-            self.previous = frame.offset;
             return Ok(Some(frame));
         }
         Ok(None)
@@ -102,7 +112,49 @@ impl<R: AsyncBufRead + Unpin> Frames<R> {
 pub struct Delivery {
     /// Transport offset, independent of binlog order.
     pub offset: i64,
+    #[serde(
+        serialize_with = "serialize_event",
+        deserialize_with = "deserialize_event"
+    )]
     pub event: Event,
+}
+
+fn serialize_event<S: Serializer>(event: &Event, serializer: S) -> Result<S::Ok, S::Error> {
+    event.output(true).serialize(serializer)
+}
+
+#[derive(Deserialize)]
+struct Wire {
+    seq: Seq,
+    op: Op,
+    version: u8,
+    #[serde(flatten)]
+    row: BTreeMap<String, Value>,
+}
+
+fn deserialize_event<'de, D: Deserializer<'de>>(de: D) -> Result<Event, D::Error> {
+    let Wire {
+        seq,
+        op,
+        version,
+        row,
+    } = Wire::deserialize(de)?;
+    let keys = default_keys(&row);
+    Ok(Event {
+        seq,
+        op,
+        version,
+        keys,
+        row,
+    })
+}
+
+fn default_keys(row: &BTreeMap<String, Value>) -> Vec<String> {
+    if row.contains_key("shop_id") {
+        vec!["shop_id".into(), "id".into()]
+    } else {
+        vec!["id".into()]
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -144,8 +196,6 @@ impl Simulation {
         let key = (hash % u64::from(self.keys)) as i64;
         let schema2 = seq >= self.drift_at;
         let event = Event {
-            shop_id: (i64::from(self.partition) << 32) + key % 64,
-            id: key,
             seq: Seq {
                 file: u32::try_from(seq / 1_000_000)?,
                 pos: ((seq % 1_000_000) / 4) as i64,
@@ -156,12 +206,34 @@ impl Simulation {
                 1..=4 => Op::Insert,
                 _ => Op::Update,
             },
-            day: 20_000 + ((seq / 40_000) % 7) as i32,
             version: if schema2 { 2 } else { 1 },
-            amount: (hash % 100_000) as i64 + if schema2 { 3_000_000_000 } else { 0 },
-            status: ["open", "paid", "refunded"][(hash >> 16) as usize % 3].into(),
-            currency: ["CAD", "USD", "EUR"][(hash >> 32) as usize % 3].into(),
-            note: (schema2 && hash.is_multiple_of(3)).then(|| "adjusted".into()),
+            keys: vec!["shop_id".into(), "id".into()],
+            row: BTreeMap::from([
+                (
+                    "shop_id".into(),
+                    ((i64::from(self.partition) << 32) + key % 64).into(),
+                ),
+                ("id".into(), key.into()),
+                ("day".into(), (20_000 + ((seq / 40_000) % 7) as i32).into()),
+                (
+                    "amount".into(),
+                    ((hash % 100_000) as i64 + if schema2 { 3_000_000_000 } else { 0 }).into(),
+                ),
+                (
+                    "status".into(),
+                    ["open", "paid", "refunded"][(hash >> 16) as usize % 3].into(),
+                ),
+                (
+                    "currency".into(),
+                    ["CAD", "USD", "EUR"][(hash >> 32) as usize % 3].into(),
+                ),
+                (
+                    "note".into(),
+                    (schema2 && hash.is_multiple_of(3))
+                        .then_some("adjusted")
+                        .into(),
+                ),
+            ]),
         };
         Ok(Delivery { offset, event })
     }

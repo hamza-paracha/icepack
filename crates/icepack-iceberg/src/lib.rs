@@ -10,28 +10,13 @@ use anyhow::{Context, Result, ensure};
 use avro::Value;
 use icepack_commit::{Catalog, Manifest, Snapshot};
 use icepack_compact::{Bound, Content, DataFile};
+use icepack_state::{Kind, Schema};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 use std::{collections::BTreeSet, fs, path::Path, time::UNIX_EPOCH};
 
-/// Iceberg field id, name, type and nullability of every table column.
-/// `icepack-memory` stamps the same ids into the Parquet files.
-pub const FIELDS: [(i32, &str, &str, bool); 12] = [
-    (1, "shop_id", "long", true),
-    (2, "id", "long", true),
-    (3, "log_file", "long", true),
-    (4, "log_pos", "long", true),
-    (5, "event_index", "int", true),
-    (6, "op", "int", true),
-    (7, "day", "int", true),
-    (8, "schema_version", "int", true),
-    (9, "amount", "long", true),
-    (10, "status", "string", true),
-    (11, "currency", "string", true),
-    (12, "note", "string", false),
-];
-const DAY: i32 = 7;
+const DAY: i32 = 6;
 const PARTITION_FIELD: i32 = 1000;
 
 #[derive(Debug, Serialize)]
@@ -63,9 +48,8 @@ pub fn export(root: &Path, location: Option<&str>) -> Result<Export> {
     let dir = root.join("metadata");
     fs::create_dir_all(&dir)?;
 
-    let schema = table_schema();
-    let spec =
-        json!([{"name":"day","transform":"identity","source-id":DAY,"field-id":PARTITION_FIELD}]);
+    let mut schemas = Vec::new();
+    let spec = json!([{"name":"_icepack_day","transform":"identity","source-id":DAY,"field-id":PARTITION_FIELD}]);
     let mut snapshots = Vec::new();
     let mut log = Vec::new();
     let mut uuid = String::new();
@@ -76,6 +60,12 @@ pub fn export(root: &Path, location: Option<&str>) -> Result<Export> {
         let snapshot = catalog
             .snapshot(Some(version))?
             .context("unknown snapshot")?;
+        let fields = Fields::new(&snapshot.schema);
+        let schema_id = snapshot.schema_version - 1;
+        let schema = fields.schema(schema_id);
+        if schemas.last() != Some(&schema) {
+            schemas.push(schema.clone());
+        }
         if version == 1 {
             // The first object generation never changes, so the table keeps
             // its identity across repeated exports.
@@ -122,7 +112,7 @@ pub fn export(root: &Path, location: Option<&str>) -> Result<Export> {
                 &entry_schema(),
                 &[
                     ("schema", schema.to_string()),
-                    ("schema-id", "0".into()),
+                    ("schema-id", schema_id.to_string()),
                     ("partition-spec", spec.to_string()),
                     ("partition-spec-id", "0".into()),
                     ("format-version", "2".into()),
@@ -130,7 +120,7 @@ pub fn export(root: &Path, location: Option<&str>) -> Result<Export> {
                 ],
                 &entries
                     .iter()
-                    .map(|(m, f)| entry(&location, version, m, f))
+                    .map(|(m, f)| entry(&location, version, m, f, &fields))
                     .collect::<Result<Vec<_>>>()?,
             );
             fs::write(dir.join(&file), &bytes)?;
@@ -188,9 +178,9 @@ pub fn export(root: &Path, location: Option<&str>) -> Result<Export> {
             "summary": {
                 "operation": "overwrite",
                 "icepack.stream": snapshot.stream,
-                "icepack.offset": snapshot.offset.to_string(),
+                "icepack.offset": snapshot.offset.get().to_string(),
             },
-            "schema-id": 0,
+            "schema-id": schema_id,
         });
         if let Some(parent) = snapshot.parent {
             entry["parent-snapshot-id"] = parent.into();
@@ -210,9 +200,9 @@ pub fn export(root: &Path, location: Option<&str>) -> Result<Export> {
         "location": location,
         "last-sequence-number": head.version,
         "last-updated-ms": clock,
-        "last-column-id": FIELDS.len(),
-        "current-schema-id": 0,
-        "schemas": [schema],
+        "last-column-id": 6 + head.schema.columns.len(),
+        "current-schema-id": head.schema_version - 1,
+        "schemas": schemas,
         "default-spec-id": 0,
         "partition-specs": [{"spec-id": 0, "fields": spec}],
         "last-partition-id": PARTITION_FIELD,
@@ -254,17 +244,55 @@ fn committed_ms(root: &Path, snapshot: &Snapshot) -> Result<i64> {
     Ok(modified.duration_since(UNIX_EPOCH)?.as_millis() as i64)
 }
 
-fn table_schema() -> Json {
-    let fields: Vec<_> = FIELDS
-        .iter()
-        .map(|(id, name, ty, required)| json!({"id":id,"name":name,"required":required,"type":ty}))
-        .collect();
-    json!({"type":"struct","schema-id":0,"identifier-field-ids":[1,2],"fields":fields})
+struct Fields {
+    columns: Vec<(i32, String, &'static str)>,
+    keys: Vec<i32>,
 }
 
-fn entry(location: &str, version: i64, manifest: &Manifest, file: &DataFile) -> Result<Value> {
+impl Fields {
+    fn new(schema: &Schema) -> Self {
+        let mut columns = vec![
+            (1, "log_file".into(), "long"),
+            (2, "log_pos".into(), "long"),
+            (3, "event_index".into(), "int"),
+            (4, "op".into(), "int"),
+            (5, "schema_version".into(), "int"),
+            (DAY, "_icepack_day".into(), "int"),
+        ];
+        let mut keys = Vec::new();
+        for (id, col) in schema.fields() {
+            let ty = match col.kind {
+                Kind::Boolean => "boolean",
+                Kind::Long => "long",
+                Kind::Double => "double",
+                Kind::String | Kind::Json => "string",
+                Kind::Unknown => continue,
+            };
+            if schema.keys.contains(&col.name) {
+                keys.push(id);
+            }
+            columns.push((id, col.physical(), ty));
+        }
+        Self { columns, keys }
+    }
+
+    fn schema(&self, schema_id: u64) -> Json {
+        let fields: Vec<_> = self.columns.iter().map(|(id, name, ty)| {
+            json!({"id":id,"name":name,"required": *id <= DAY || self.keys.contains(id),"type":ty})
+        }).collect();
+        json!({"type":"struct","schema-id":schema_id,"identifier-field-ids":self.keys,"fields":fields})
+    }
+}
+
+fn entry(
+    location: &str,
+    version: i64,
+    manifest: &Manifest,
+    file: &DataFile,
+    fields: &Fields,
+) -> Result<Value> {
     let (mut nulls, mut lower, mut upper) = (Vec::new(), Vec::new(), Vec::new());
-    for (id, name, ty, _) in FIELDS {
+    for &(id, ref name, ty) in &fields.columns {
         let Some(bounds) = file.columns.get(name) else {
             continue;
         };
@@ -300,13 +328,21 @@ fn entry(location: &str, version: i64, manifest: &Manifest, file: &DataFile) -> 
             Value::Int(if deletes { 2 } else { 0 }),
             Value::Text(format!("{location}/{}", file.path)),
             Value::Text("PARQUET".into()),
-            Value::Record(vec![Value::Int(manifest.partition.day.into()).some()]),
+            Value::Record(vec![Value::Int(manifest.partition.day().into()).some()]),
             Value::Int(file.records as i64),
             Value::Int(file.bytes as i64),
             Value::Array(nulls).some(),
             Value::Array(lower).some(),
             Value::Array(upper).some(),
-            Value::optional(deletes.then(|| Value::Array(vec![Value::Int(1), Value::Int(2)]))),
+            Value::optional(deletes.then(|| {
+                Value::Array(
+                    fields
+                        .keys
+                        .iter()
+                        .map(|id| Value::Int((*id).into()))
+                        .collect(),
+                )
+            })),
         ]),
     ]))
 }
@@ -328,7 +364,7 @@ fn int_map(name: &str, key: i32, value: i32, ty: &str) -> Json {
 
 fn entry_schema() -> Json {
     let partition = json!({"type":"record","name":"r102","fields":[
-        optional(PARTITION_FIELD, "day", "int".into()),
+        optional(PARTITION_FIELD, "_icepack_day", "int".into()),
     ]});
     let data_file = json!({"type":"record","name":"r2","fields":[
         field(134, "content", "int".into()),

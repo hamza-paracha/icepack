@@ -1,10 +1,19 @@
 use anyhow::{Result, ensure};
-use icepack_state::{Decision, Event, Op, Partition, Seq, resolve};
+use icepack_state::{Decision, Event, Offset, Op, Partition, RowKey, Seq, resolve};
 use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 use std::num::NonZeroU16;
 
 pub fn configure(db: &Connection) -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(30))?;
+    let legacy: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('state') WHERE name='shop')",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        !legacy,
+        "v1 warehouse: replay into a new directory for the inferred-schema format"
+    );
     db.execute_batch("
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=FULL;
@@ -17,31 +26,17 @@ pub fn configure(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS history (version INTEGER PRIMARY KEY, object TEXT UNIQUE NOT NULL);
         CREATE TABLE IF NOT EXISTS checkpoints (stream TEXT PRIMARY KEY, offset INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS state (
-            shop INTEGER, id INTEGER, f INTEGER, p INTEGER, i INTEGER,
-            bucket INTEGER, day INTEGER, dead INTEGER,
-            PRIMARY KEY(shop,id)) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS by_partition ON state(bucket,day,shop,id) WHERE dead=0;
+            key BLOB PRIMARY KEY, f INTEGER, p INTEGER, i INTEGER,
+            bucket INTEGER, day INTEGER, dead INTEGER) WITHOUT ROWID;
         CREATE TEMP TABLE incoming (
-            shop INTEGER, id INTEGER, f INTEGER, p INTEGER, i INTEGER,
-            bucket INTEGER, day INTEGER, dead INTEGER, payload TEXT);
-        CREATE UNIQUE INDEX temp.incoming_key ON incoming(shop,id);
-        CREATE TEMP TABLE winners AS SELECT * FROM incoming WHERE 0;
-        CREATE UNIQUE INDEX temp.winner_key ON winners(shop,id);
-        CREATE INDEX temp.winner_route ON winners(bucket,day,shop,id);
-        CREATE TEMP VIEW delta AS
-            SELECT n.* FROM incoming n LEFT JOIN state s USING(shop,id)
-            WHERE s.shop IS NULL OR (n.f,n.p,n.i) > (s.f,s.p,s.i);
+            key BLOB PRIMARY KEY, f INTEGER, p INTEGER, i INTEGER,
+            bucket INTEGER, day INTEGER, op INTEGER, version INTEGER, payload TEXT) WITHOUT ROWID;
+        CREATE TEMP TABLE winners AS
+            SELECT n.*, s.bucket AS old_bucket, s.day AS old_day
+            FROM incoming n LEFT JOIN state s USING(key) WHERE 0;
+        CREATE INDEX temp.winner_route ON winners(bucket,day,key);
+        CREATE INDEX temp.previous_route ON winners(old_bucket,old_day,key) WHERE old_bucket IS NOT NULL;
     ")?;
-    // Catalogs written before copy-on-write merges read the old Parquet files
-    // kept a JSON copy of every live row. Nothing reads it any more.
-    let legacy: bool = db.query_row(
-        "SELECT COUNT(*)>0 FROM pragma_table_info('state') WHERE name='payload'",
-        [],
-        |r| r.get(0),
-    )?;
-    if legacy {
-        db.execute_batch("ALTER TABLE state DROP COLUMN payload")?;
-    }
     // A new database only switches to WAL with its first write. If that write
     // fails and SQLite retries the schema, the file stays in rollback-journal
     // mode while the pragma above still answered "wal". Switch again now that
@@ -56,43 +51,48 @@ pub fn configure(db: &Connection) -> Result<()> {
 
 pub fn materialize(db: &Connection) -> Result<u64> {
     db.execute("DELETE FROM winners", [])?;
-    Ok(db.execute("INSERT INTO winners SELECT * FROM delta", [])? as u64)
+    Ok(db.execute(
+        "INSERT INTO winners
+        SELECT n.*, CASE WHEN NOT s.dead THEN s.bucket END, CASE WHEN NOT s.dead THEN s.day END
+        FROM incoming n LEFT JOIN state s USING(key)
+        WHERE s.key IS NULL OR (n.f,n.p,n.i) > (s.f,s.p,s.i)",
+        [],
+    )? as u64)
 }
 
-pub fn affected(db: &Connection) -> Result<Vec<Partition>> {
-    let mut stmt = db.prepare("SELECT bucket,day FROM winners WHERE dead=0 UNION
-        SELECT s.bucket,s.day FROM winners w JOIN state s USING(shop,id) WHERE s.dead=0 ORDER BY 1,2")?;
-    Ok(stmt
-        .query_map([], |r| {
-            Ok(Partition {
-                bucket: r.get(0)?,
-                day: r.get(1)?,
-            })
-        })?
-        .collect::<Result<_, _>>()?)
+pub fn affected(db: &Connection, buckets: NonZeroU16) -> Result<Vec<Partition>> {
+    let mut stmt = db.prepare(
+        "SELECT bucket,day FROM winners WHERE op<>2 UNION
+        SELECT old_bucket,old_day FROM winners WHERE old_bucket IS NOT NULL ORDER BY 1,2",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut routes = Vec::new();
+    while let Some(r) = rows.next()? {
+        routes.push(Partition::new(r.get(0)?, r.get(1)?, buckets)?);
+    }
+    Ok(routes)
 }
 
 pub struct Stage<'db> {
+    buckets: NonZeroU16,
     lookup: CachedStatement<'db>,
     upsert: CachedStatement<'db>,
-    buckets: NonZeroU16,
 }
 
 impl<'db> Stage<'db> {
     pub fn new(db: &'db Connection, buckets: NonZeroU16) -> Result<Self> {
         Ok(Self {
-            lookup: db.prepare_cached("SELECT f,p,i FROM incoming WHERE shop=?1 AND id=?2")?,
+            buckets,
+            lookup: db.prepare_cached("SELECT f,p,i FROM incoming WHERE key=?")?,
             upsert: db
                 .prepare_cached("INSERT OR REPLACE INTO incoming VALUES(?,?,?,?,?,?,?,?,?)")?,
-            buckets,
         })
     }
 
-    pub fn row(&mut self, e: Event) -> Result<Decision> {
-        e.validate()?;
+    pub fn row(&mut self, e: &Event, key: &RowKey, payload: &str) -> Result<Decision> {
         let old = self
             .lookup
-            .query_row(params![e.shop_id, e.id], |r| {
+            .query_row([key.bytes()], |r| {
                 Ok(Seq {
                     file: r.get(0)?,
                     pos: r.get(1)?,
@@ -102,38 +102,42 @@ impl<'db> Stage<'db> {
             .optional()?;
         let decision = resolve(old, e.seq);
         if decision == Decision::Apply {
-            let route = Partition::of(&e, self.buckets);
+            let partition = e.partition(key, self.buckets);
             self.upsert.execute(params![
-                e.shop_id,
-                e.id,
+                key.bytes(),
                 e.seq.file,
                 e.seq.pos,
                 e.seq.index,
-                route.bucket,
-                e.day,
-                e.op == Op::Delete,
-                serde_json::to_string(&e)?
+                partition.bucket(),
+                partition.day(),
+                e.op as u8,
+                e.version,
+                payload
             ])?;
         }
         Ok(decision)
     }
 }
 
-pub fn checkpoint(db: &Connection, stream: &str) -> Result<i64> {
-    Ok(db
-        .query_row(
-            "SELECT offset FROM checkpoints WHERE stream=?",
-            [stream],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(-1))
+pub fn checkpoint(db: &Connection, stream: &str) -> Result<Option<Offset>> {
+    db.query_row(
+        "SELECT offset FROM checkpoints WHERE stream=?",
+        [stream],
+        |r| r.get(0),
+    )
+    .optional()?
+    .map(Offset::new)
+    .transpose()
 }
 
-pub fn apply(db: &Connection, stream: &str, offset: i64) -> Result<()> {
-    ensure!(offset >= checkpoint(db, stream)?, "checkpoint regression");
-    // Materialize winners first: delta reads the same table we are updating.
-    db.execute_batch("INSERT OR REPLACE INTO state SELECT shop,id,f,p,i,bucket,day,dead FROM winners; DELETE FROM incoming;")?;
-    db.execute("INSERT INTO checkpoints VALUES(?,?) ON CONFLICT(stream) DO UPDATE SET offset=excluded.offset", params![stream,offset])?;
+pub fn apply(db: &Connection, stream: &str, offset: Offset) -> Result<()> {
+    offset.after(checkpoint(db, stream)?)?;
+    db.execute(
+        "INSERT OR REPLACE INTO state(key,f,p,i,bucket,day,dead)
+        SELECT key,f,p,i,bucket,day,op=? FROM winners",
+        [Op::Delete as u8],
+    )?;
+    db.execute("DELETE FROM incoming", [])?;
+    db.execute("INSERT INTO checkpoints VALUES(?,?) ON CONFLICT(stream) DO UPDATE SET offset=excluded.offset", params![stream,offset.get()])?;
     Ok(())
 }

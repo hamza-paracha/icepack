@@ -5,9 +5,11 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow.workspace = true
-arrow-array.workspace = true
 bytes = "1"
 icepack-memory.workspace = true
 icepack-state.workspace = true
@@ -15,4 +17,5 @@ parquet.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true

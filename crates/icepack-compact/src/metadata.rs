@@ -46,13 +46,7 @@ pub fn bounds(meta: &ParquetMetaData) -> Result<BTreeMap<String, Bounds>> {
             b.nulls += s.null_count_opt().unwrap_or_default();
             let (lo, hi) = match s {
                 Statistics::Int32(x) => {
-                    let cast = |&v: &i32| {
-                        Bound::Integer(if name == "log_file" {
-                            i64::from(v as u32)
-                        } else {
-                            i64::from(v)
-                        })
-                    };
+                    let cast = |&v: &i32| Bound::Integer(i64::from(v));
                     (x.min_opt().map(cast), x.max_opt().map(cast))
                 }
                 Statistics::Int64(x) => (
@@ -68,6 +62,7 @@ pub fn bounds(meta: &ParquetMetaData) -> Result<BTreeMap<String, Bounds>> {
                         x.max_opt().map(cast).transpose()?,
                     )
                 }
+                Statistics::Boolean(_) | Statistics::Double(_) => (None, None),
                 _ => bail!("unexpected physical type for {name}"),
             };
             if lo.is_some() && (b.min.is_none() || lo < b.min) {

@@ -45,18 +45,20 @@ async fn main() -> Result<()> {
             input,
             stream,
             format,
+            key,
             table,
         } => {
             let f = tokio::fs::File::open(&input)
                 .await
                 .with_context(|| input.display().to_string())?;
             let reader = tokio::io::BufReader::new(f);
-            let (mut frames, stream) = match format {
+            let (frames, stream) = match format {
                 cli::Format::Normalized => (Frames::new(reader), format!("file:{stream}")),
                 cli::Format::Debezium => {
                     (Frames::debezium(reader), format!("file-debezium:{stream}"))
                 }
             };
+            let mut frames = frames.with_keys(key);
             let mut pipe = Pipeline::open(root, &stream, table.settings())?;
             while let Some(d) = frames.next().await? {
                 pipe.push(d, |_| Ok(()))?;
@@ -87,7 +89,7 @@ async fn main() -> Result<()> {
             }
             let mut out = BufWriter::new(std::io::stdout().lock());
             for e in events {
-                serde_json::to_writer(&mut out, &e)?;
+                serde_json::to_writer(&mut out, &e.output(shop.is_some()))?;
                 writeln!(out)?;
             }
             Ok(out.flush()?)
@@ -109,6 +111,7 @@ async fn main() -> Result<()> {
             limit,
             max_latency_ms,
             format,
+            key,
             table,
         } => {
             let stream = format!(
@@ -125,6 +128,7 @@ async fn main() -> Result<()> {
                     cli::Format::Normalized => icepack_ingest::kafka::Format::Normalized,
                     cli::Format::Debezium => icepack_ingest::kafka::Format::Debezium,
                 },
+                key,
             )?;
             print(kafka::run(source, pipe, limit, max_latency_ms).await?)
         }

@@ -1,7 +1,6 @@
 use anyhow::{Result, ensure};
-use arrow_array::Int64Array;
 use bytes::Bytes;
-use icepack_state::Event;
+use icepack_state::{Event, RowKey, Schema};
 use parquet::{
     arrow::arrow_reader::ParquetRecordBatchReaderBuilder,
     errors::Result as PResult,
@@ -50,7 +49,7 @@ impl ChunkReader for Meter {
 
 pub enum Change {
     Row(Event),
-    Remove(i64),
+    Remove(RowKey),
 }
 
 impl DataFile {
@@ -83,20 +82,22 @@ impl DataFile {
     pub fn scan(
         &self,
         path: &Path,
-        shop: i64,
+        schema: &Schema,
+        shop: Option<i64>,
         mut f: impl FnMut(Change) -> Result<()>,
     ) -> Result<u64> {
         let count = Arc::new(AtomicU64::new(0));
         let reader =
             ParquetRecordBatchReaderBuilder::try_new(Meter(File::open(path)?, count.clone()))?;
+        let shop_index = reader.schema().index_of("shop_id").ok();
         let groups = reader
             .metadata()
             .row_groups()
             .iter()
             .enumerate()
             .filter_map(|(i, rg)| {
-                let keep = match rg.column(0).statistics() {
-                    Some(Statistics::Int64(s)) => {
+                let keep = match (shop, shop_index.and_then(|idx| rg.column(idx).statistics())) {
+                    (Some(shop), Some(Statistics::Int64(s))) => {
                         s.min_opt().is_none_or(|lo| *lo <= shop)
                             && s.max_opt().is_none_or(|hi| *hi >= shop)
                     }
@@ -107,33 +108,17 @@ impl DataFile {
             .collect();
         for batch in reader.with_row_groups(groups).build()? {
             let batch = batch?;
-            match self.content {
-                Content::Data => icepack_memory::visit(&batch, |e| {
-                    if e.shop_id == shop {
-                        f(Change::Row(e))
-                    } else {
-                        Ok(())
-                    }
-                })?,
-                Content::EqualityDelete => {
-                    ensure!(batch.num_columns() == 2, "invalid equality-delete schema");
-                    let a = batch
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<Int64Array>()
-                        .ok_or_else(|| anyhow::anyhow!("invalid shop_id"))?;
-                    let b = batch
-                        .column(1)
-                        .as_any()
-                        .downcast_ref::<Int64Array>()
-                        .ok_or_else(|| anyhow::anyhow!("invalid id"))?;
-                    for i in 0..batch.num_rows() {
-                        if a.value(i) == shop {
-                            f(Change::Remove(b.value(i)))?;
-                        }
-                    }
+            let deletes = self.content == Content::EqualityDelete;
+            icepack_memory::visit(&batch, schema, deletes, |e| {
+                if shop.is_some_and(|id| e.row["shop_id"] != id) {
+                    return Ok(());
                 }
-            }
+                f(if deletes {
+                    Change::Remove(e.key()?)
+                } else {
+                    Change::Row(e)
+                })
+            })?;
         }
         Ok(count.load(Ordering::Relaxed))
     }

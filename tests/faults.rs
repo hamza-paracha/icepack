@@ -4,8 +4,8 @@
 use icepack_commit::{Catalog, Mode, Phase, Spec, Warehouse, orphans};
 use icepack_compact::{Codec, Layout};
 use icepack_ingest::Simulation;
-use icepack_memory::Columns;
-use icepack_state::{Decision, Event, Op, Seq, resolve};
+use icepack_memory::{Batch, Prepared};
+use icepack_state::{Decision, Event, Offset, Op, Seq, resolve};
 use std::{collections::BTreeMap, num::NonZeroU16, path::Path};
 
 const PHASES: [Phase; 6] = [
@@ -34,7 +34,10 @@ fn sim() -> Simulation {
 
 fn event(offset: i64) -> Event {
     let mut e = sim().at(offset).unwrap().event;
-    e.shop_id = e.id % SHOPS;
+    e.row.insert(
+        "shop_id".into(),
+        (e.row["id"].as_i64().unwrap() % SHOPS).into(),
+    );
     e
 }
 
@@ -56,11 +59,18 @@ fn open(root: &Path, mode: Mode) -> Warehouse {
 
 /// Stages offsets `from..to` as one batch.
 fn stage(w: &mut Warehouse, from: i64, to: i64) {
-    let mut c = Columns::new(2, (to - from) as usize).unwrap();
-    for n in from..to {
-        c.push(&event(n)).unwrap();
-    }
-    w.stage(c.finish().unwrap(), to - 1).unwrap();
+    let rows: Vec<_> = (from..to)
+        .map(|n| Prepared::new(event(n)).unwrap())
+        .collect();
+    w.stage(Batch::new(&rows, Offset::new(to - 1).unwrap()).unwrap())
+        .unwrap();
+}
+
+fn key(e: &Event) -> (i64, i64) {
+    (
+        e.row["shop_id"].as_i64().unwrap(),
+        e.row["id"].as_i64().unwrap(),
+    )
 }
 
 /// The table a reader must see once offsets `0..=last` are applied.
@@ -69,7 +79,7 @@ fn expected(last: i64) -> BTreeMap<(i64, i64), Event> {
     let mut live = BTreeMap::new();
     for n in 0..=last {
         let e = event(n);
-        let key = (e.shop_id, e.id);
+        let key = key(&e);
         if resolve(seen.get(&key).copied(), e.seq) != Decision::Apply {
             continue;
         }
@@ -94,12 +104,10 @@ fn published(root: &Path) -> (i64, BTreeMap<(i64, i64), Event>) {
         .unwrap_or(-1);
     let mut rows = BTreeMap::new();
     if let Some(s) = cat.snapshot(None).unwrap() {
-        assert_eq!(s.offset, offset, "snapshot and offset disagree");
+        assert_eq!(s.offset.get(), offset, "snapshot and offset disagree");
         cat.verify(&s).unwrap();
-        for shop in 0..SHOPS {
-            for e in cat.scan(&s, shop).unwrap().1 {
-                assert!(rows.insert((e.shop_id, e.id), e).is_none(), "duplicate key");
-            }
+        for e in cat.scan(&s, None).unwrap().1 {
+            assert!(rows.insert(key(&e), e).is_none(), "duplicate key");
         }
     }
     (offset, rows)

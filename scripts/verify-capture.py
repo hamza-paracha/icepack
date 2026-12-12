@@ -101,7 +101,11 @@ def compare_rows(warehouse, table, expected_csv):
             columns=TYPES, allow_quoted_nulls=False,
         ).create_view("expected")
         if paths:
-            con.read_parquet(paths, union_by_name=True).create_view("published")
+            published = con.read_parquet(paths, union_by_name=True)
+            # An all-null note has no inferred physical type yet.
+            if "note" not in published.columns:
+                published = published.project("*, NULL::VARCHAR AS note")
+            published.create_view("published")
         else:
             con.execute("CREATE VIEW published AS SELECT * FROM expected WHERE false")
         rows, keys = con.execute(

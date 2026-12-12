@@ -52,4 +52,14 @@ with tempfile.TemporaryDirectory(prefix="icepack-capture-fixture-") as directory
     result = subprocess.run(cmd, capture_output=True, text=True)
     assert result.returncode != 0 and not result.stdout, result
     assert "1 missing, 1 extra rows" in result.stderr, result
+
+    # A capture with no non-null notes must still distinguish NULL from "".
+    changes[2]["after"]["note"] = None
+    capture.write_text("".join(json.dumps(event) + "\n" for event in changes))
+    expected.write_text(correct.replace('CAD,""', 'CAD,'))
+    result = subprocess.run(cmd, check=True, capture_output=True)
+    assert json.loads(result.stdout)["matched_postgres_rows"] == 2
+    expected.write_text(correct)
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    assert result.returncode != 0 and "1 missing, 1 extra rows" in result.stderr, result
     print("Verified archive parsing, row comparison, no-op replay, and interrupted commit recovery.")

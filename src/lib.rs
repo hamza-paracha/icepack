@@ -2,7 +2,8 @@ use anyhow::{Result, ensure};
 use icepack_commit::{Spec, Warehouse};
 use icepack_compact::Layout;
 use icepack_ingest::Delivery;
-use icepack_memory::{Budget, Columns};
+use icepack_memory::{Batch, Budget, FIXED_BYTES, Prepared, ROW_BYTES};
+use icepack_state::Offset;
 use serde::Serialize;
 use std::{path::Path, time::Instant};
 
@@ -41,10 +42,10 @@ pub struct Pipeline {
     store: Warehouse,
     settings: Settings,
     budget: Budget,
-    columns: Option<Columns>,
-    schema: u8,
-    restart: i64,
-    last: i64,
+    buffer: Vec<Prepared>,
+    buffered_bytes: usize,
+    restart: Option<Offset>,
+    last: Option<Offset>,
     since_commit: usize,
     started: Instant,
     metrics: Metrics,
@@ -60,14 +61,15 @@ impl Pipeline {
         settings.layout.validate()?;
         let store = Warehouse::open(root, settings.spec, stream)?;
         let restart = store.durable_offset()?;
+        let cursor = (restart >= 0).then(|| Offset::new(restart)).transpose()?;
         Ok(Self {
             store,
             settings,
             budget,
-            columns: None,
-            schema: 1,
-            restart,
-            last: restart,
+            buffer: Vec::new(),
+            buffered_bytes: 0,
+            restart: cursor,
+            last: cursor,
             since_commit: 0,
             started: Instant::now(),
             metrics: Metrics {
@@ -78,40 +80,38 @@ impl Pipeline {
         })
     }
     pub fn restart_offset(&self) -> i64 {
-        self.restart
+        self.restart.map_or(-1, Offset::get)
     }
     pub fn pending(&self) -> bool {
         self.since_commit != 0
     }
 
     pub fn push(&mut self, d: Delivery, mut pause: impl FnMut(bool) -> Result<()>) -> Result<()> {
-        if d.offset <= self.restart {
+        let offset = Offset::new(d.offset)?;
+        if Some(offset) <= self.restart {
             self.metrics.skipped_replay += 1;
             return Ok(());
         }
+        offset.after(self.last)?;
         ensure!(
-            d.offset > self.last,
-            "delivery offsets must strictly increase"
+            self.buffer.len() < self.budget.capacity()
+                && self.since_commit < self.settings.commit_every,
+            "pending batch failed; retry publish or reopen from the checkpoint"
         );
-        d.event.validate()?;
-        if d.event.version > self.schema {
-            if self.columns.is_some() {
-                pause(true)?;
-                self.drain()?;
-                pause(false)?;
-            }
-            self.schema = d.event.version;
+        let row = Prepared::new(d.event)?;
+        ensure!(self.budget.fits(row.bytes()), "row exceeds Arrow budget");
+        if !self.budget.fits(self.buffered_bytes + row.bytes()) {
+            pause(true)?;
+            self.drain()?;
+            self.metrics.budget_drains += 1;
+            pause(false)?;
         }
-        if self.columns.is_none() {
-            self.columns = Some(Columns::new(self.schema, self.budget.capacity())?);
-            self.metrics.peak_arrow_reserved_bytes = self.budget.reserved();
-        }
-        let c = self.columns.as_mut().unwrap();
-        c.push(&d.event)?;
-        self.last = d.offset;
+        self.buffered_bytes += row.bytes();
+        self.buffer.push(row);
+        self.last = Some(offset);
         self.since_commit += 1;
         self.metrics.received += 1;
-        let full = c.rows() == self.budget.capacity();
+        let full = self.buffer.len() == self.budget.capacity();
         if full || self.since_commit == self.settings.commit_every {
             if full && self.budget.capacity() < self.settings.batch_rows {
                 self.metrics.budget_drains += 1;
@@ -127,15 +127,20 @@ impl Pipeline {
     }
 
     fn drain(&mut self) -> Result<()> {
-        if let Some(c) = self.columns.take() {
-            let batch = c.finish()?;
-            let bytes = batch.get_array_memory_size();
+        if !self.buffer.is_empty() {
+            let batch = Batch::new(&self.buffer, self.last.unwrap())?;
+            let bytes = batch.bytes();
             ensure!(
-                bytes <= self.budget.reserved(),
+                bytes <= self.settings.arrow_bytes,
                 "Arrow batch exceeded reserved capacity"
             );
             self.metrics.peak_arrow_batch_bytes = self.metrics.peak_arrow_batch_bytes.max(bytes);
-            let (dup, stale) = self.store.stage(batch, self.last)?;
+            let reserved = FIXED_BYTES + self.buffered_bytes.max(self.buffer.len() * ROW_BYTES);
+            self.metrics.peak_arrow_reserved_bytes =
+                self.metrics.peak_arrow_reserved_bytes.max(reserved);
+            let (dup, stale) = self.store.stage(batch)?;
+            self.buffer.clear();
+            self.buffered_bytes = 0;
             self.metrics.duplicate_in_window += dup;
             self.metrics.stale_in_window += stale;
             self.metrics.batches += 1;

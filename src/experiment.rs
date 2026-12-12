@@ -3,7 +3,7 @@ use icepack::{Pipeline, Settings};
 use icepack_commit::{Catalog, Mode, Scan, Spec};
 use icepack_compact::{Change, Content, Destination, Layout, write_files};
 use icepack_ingest::{Delivery, Simulation};
-use icepack_state::{Event, Op, Partition};
+use icepack_state::{Event, Op, Partition, Schema};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -34,6 +34,10 @@ fn measure_baseline(
 ) -> Result<(Measurement, Vec<Event>)> {
     let start = Instant::now();
     let mut files = Vec::new();
+    let mut schema = Schema::default();
+    for event in events {
+        schema.observe(event)?;
+    }
     for (i, batch) in events.chunks(batch_rows).enumerate() {
         let object = i.to_string();
         fs::create_dir_all(root.join("objects").join(&object))?;
@@ -41,11 +45,8 @@ fn measure_baseline(
             Destination {
                 root,
                 object: &object,
-                partition: Partition {
-                    bucket: 0,
-                    day: DAY,
-                },
-                schema_version: 2,
+                partition: Partition::new(0, DAY, NonZeroU16::MIN)?,
+                schema: &schema,
                 content: Content::Data,
             },
             layout,
@@ -61,14 +62,14 @@ fn measure_baseline(
             continue;
         }
         scan.files_opened += 1;
-        scan.parquet_bytes_read += f.scan(&root.join(&f.path), SHOP, |c| {
+        scan.parquet_bytes_read += f.scan(&root.join(&f.path), &schema, Some(SHOP), |c| {
             if let Change::Row(e) = c {
                 rows.push(e);
             }
             Ok(())
         })?;
     }
-    scan.record_rows(&rows)?;
+    scan.record_rows(&rows, true)?;
     let scan_seconds = start.elapsed().as_secs_f64();
     Ok((
         Measurement {
@@ -156,16 +157,17 @@ pub fn run(
     let events = (0..records)
         .map(|n| {
             let mut e = sim.at(n as i64)?.event;
-            e.shop_id = (n % usize::from(shops.get())) as i64;
-            e.id = n as i64;
+            e.row
+                .insert("shop_id".into(), (n % usize::from(shops.get())).into());
+            e.row.insert("id".into(), n.into());
             e.op = Op::Insert;
-            e.day = DAY;
+            e.row.insert("day".into(), DAY.into());
             Ok(e)
         })
         .collect::<Result<Vec<_>>>()?;
     let expected: Vec<_> = events
         .iter()
-        .filter(|e| e.shop_id == SHOP)
+        .filter(|e| e.row["shop_id"] == SHOP)
         .cloned()
         .collect();
     let settings = Settings {

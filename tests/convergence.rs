@@ -32,28 +32,30 @@ fn event(n: u8) -> Event {
         drift_at: 12,
     };
     let mut e = sim.at(i64::from(n)).unwrap().event;
-    e.shop_id = e.id % 2;
-    e.day += (n / 8) as i32;
+    e.row
+        .insert("shop_id".into(), (e.row["id"].as_i64().unwrap() % 2).into());
+    e.row
+        .insert("day".into(), (e.day() + (n / 8) as i32).into());
     e
 }
 
 #[test]
 fn latest_update_and_delete_survive_reordered_delivery_and_restart() {
     let change = |pos, op, amount| Event {
-        shop_id: 1,
-        id: 7,
         seq: Seq {
             file: 0,
             pos,
             index: 0,
         },
         op,
-        day: 20_000,
         version: 1,
-        amount,
-        status: "paid".into(),
-        currency: "CAD".into(),
-        note: None,
+        keys: vec!["shop_id".into(), "id".into()],
+        row: BTreeMap::from([
+            ("shop_id".into(), 1.into()),
+            ("id".into(), 7.into()),
+            ("day".into(), 20000.into()),
+            ("amount".into(), serde_json::json!(amount)),
+        ]),
     };
     let latest = change(30, Op::Update, 300);
     let delete = change(50, Op::Delete, 0);
@@ -96,7 +98,7 @@ fn latest_update_and_delete_survive_reordered_delivery_and_restart() {
         assert_eq!(metrics.received, 1);
         assert_eq!(metrics.applied_keys, 0);
         let current = cat.snapshot(None).unwrap().unwrap();
-        assert_eq!(current.offset, 5);
+        assert_eq!(current.offset.get(), 5);
         assert!(cat.scan(&current, 1).unwrap().1.is_empty());
     }
 }
@@ -113,7 +115,7 @@ proptest! {
         let mut expected=BTreeMap::new();
         for &n in &delivery {
             let e=event(n);
-            let slot=expected.entry((e.shop_id,e.id)).or_insert_with(||e.clone());
+            let slot=expected.entry(e.key().unwrap()).or_insert_with(||e.clone());
             if slot.seq<e.seq { *slot=e; }
         }
         // Reopen midway and replay the full prefix, including prior deletes.
@@ -127,11 +129,11 @@ proptest! {
         }
         let cat=Catalog::open(tmp.path()).unwrap();
         let s=cat.snapshot(None).unwrap().unwrap();
-        prop_assert_eq!(s.offset,delivery.len() as i64-1);
+        prop_assert_eq!(s.offset.get(),delivery.len() as i64-1);
         cat.verify(&s).unwrap();
         for shop in [0,1] {
             let (_,found)=cat.scan(&s,shop).unwrap();
-            let want:Vec<_>=expected.values().filter(|e|e.shop_id==shop && e.op!=Op::Delete).cloned().collect();
+            let want:Vec<_>=expected.values().filter(|e|e.row["shop_id"]==shop && e.op!=Op::Delete).cloned().collect();
             prop_assert_eq!(found,want);
         }
     }

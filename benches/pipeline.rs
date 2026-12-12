@@ -3,7 +3,7 @@ use icepack::{Pipeline, Settings};
 use icepack_commit::{Mode, Spec};
 use icepack_compact::{Content, Destination, Layout, write_files};
 use icepack_ingest::Simulation;
-use icepack_state::Partition;
+use icepack_state::{Partition, Schema};
 use std::{hint::black_box, num::NonZeroU16, time::Duration};
 
 fn workload() -> Simulation {
@@ -56,6 +56,10 @@ fn durable(c: &mut Criterion) {
 }
 
 fn layout(c: &mut Criterion) {
+    let mut schema = Schema::default();
+    for n in 0..128 {
+        schema.observe(&workload().at(n).unwrap().event).unwrap();
+    }
     let mut group = c.benchmark_group("layout");
     group.throughput(Throughput::Elements(128));
     for rows in [1, 128] {
@@ -71,11 +75,8 @@ fn layout(c: &mut Criterion) {
                         Destination {
                             root: d.path(),
                             object: "bench",
-                            partition: Partition {
-                                bucket: 0,
-                                day: 20000,
-                            },
-                            schema_version: 2,
+                            partition: Partition::new(0, 20000, NonZeroU16::MIN).unwrap(),
+                            schema: &schema,
                             content: Content::Data,
                         },
                         Layout {
